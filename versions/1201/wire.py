@@ -59,12 +59,10 @@ class Decoder:
 
 async def post(self,endpoint,body,step):
     sent=None
-    progress=getattr(self,'progress',None)
     async def trace(name,info):
         nonlocal sent
         if name.endswith('send_request_body.complete'):
             sent=time.monotonic()
-            if progress:progress.sent=sent
             self.s.log('sent',step=step,endpoint=endpoint,attempt=self.attempt,reasoning_enabled=body.get('reasoning',{}).get('enabled'),message_digest=fingerprint(body['messages']))
             if getattr(getattr(self.s,'timeline',None),'all_frames',False):
                 self.s.log('packet_sent',step=step,attempt=self.attempt,digest=fingerprint(body['messages'][-1]['content']))
@@ -118,7 +116,6 @@ async def post(self,endpoint,body,step):
                 delta=delta or ''
                 if not raw and delta:self.s.log('first_delta',step=step,attempt=self.attempt)
                 if delta:
-                    if progress:progress.delta(time.monotonic(),len(delta))
                     raw+=delta
                     self.s.log('delta',step=step,attempt=self.attempt,size=len(delta),fragment=delta)
                 if guard and guard.feed(delta):
@@ -155,11 +152,9 @@ async def post(self,endpoint,body,step):
                             self.s.observe_goal(step,dict(action='observe',visible=act.get('visible'),criteria=act.get('criteria')))
                         if not direct and not getattr(self,'replaying',False) and self.s.decision is None:
                             raise ValueError('First line must be observe with visible and criteria.')
-                        if progress:progress.protected=True
                         if getattr(self,'review',None):await self.review.gate(act)
                         self.s.accept(step,act)
                         accepted.append(act)
-                    if progress and getattr(parser,'terminal',None):progress.protected=True
                 except Replan as exc:
                     if os.getenv('DRAIN_REPLAN')=='1':
                         # Preserve the stream and usage without dispatching dependent commands.

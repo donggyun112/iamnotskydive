@@ -59,12 +59,10 @@ class Decoder:
 
 async def post(self,endpoint,body,step):
     sent=None
-    progress=getattr(self,'progress',None)
     async def trace(name,info):
         nonlocal sent
         if name.endswith('send_request_body.complete'):
             sent=time.monotonic()
-            if progress:progress.sent=sent
             self.s.log('sent',step=step,endpoint=endpoint,attempt=self.attempt,reasoning_enabled=body.get('reasoning',{}).get('enabled'),message_digest=fingerprint(body['messages']))
             if getattr(getattr(self.s,'timeline',None),'all_frames',False):
                 self.s.log('packet_sent',step=step,attempt=self.attempt,digest=fingerprint(body['messages'][-1]['content']))
@@ -118,7 +116,6 @@ async def post(self,endpoint,body,step):
                 if not delta and not flush:continue
                 if delta:
                     if not raw:self.s.log('first_delta',step=step,attempt=self.attempt)
-                    if progress:progress.delta(time.monotonic(),len(delta))
                     raw+=delta
                     self.s.log('delta',step=step,attempt=self.attempt,size=len(delta),fragment=delta)
                 if guard and guard.feed(delta):
@@ -155,12 +152,14 @@ async def post(self,endpoint,body,step):
                             self.s.observe_goal(step,dict(action='observe',visible=act.get('visible'),criteria=act.get('criteria')))
                         if not direct and not getattr(self,'replaying',False) and self.s.decision is None and not getattr(parser,'decision_first',False):
                             raise ValueError('First line must be observe with visible and criteria.')
-                        if progress:progress.protected=True
                         if getattr(self,'review',None):await self.review.gate(act)
                         self.s.accept(step,act)
                         accepted.append(act)
-                    if progress and getattr(parser,'terminal',None):progress.protected=True
                 except Replan as exc:
+                    if dsl:
+                        # Later pointer lines depend on the rejected command. Do not hold the stream open.
+                        self.s.log('dsl_interrupted',step=step,attempt=self.attempt,reason=str(exc))
+                        return reply(),sent,time.monotonic()
                     if os.getenv('DRAIN_REPLAN')=='1':
                         # Preserve the stream and usage without dispatching dependent commands.
                         draining=True
@@ -170,6 +169,9 @@ async def post(self,endpoint,body,step):
                 except ValueError as exc:
                     invalid=str(exc)[:240]
                     self.s.protocol_error=invalid
+                    if dsl:
+                        self.s.log('format_error',step=step,reason=invalid)
+                        return reply(),sent,time.monotonic()
     self.s.log('stream_end',step=step,complete=done)
     if not done:invalid=invalid or 'incomplete stream'
     if not invalid and not draining:

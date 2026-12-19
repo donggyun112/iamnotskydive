@@ -1,6 +1,8 @@
 from copy import deepcopy
 from scheduling import Replan
 
+MAX_PENDING_GESTURES=4
+
 def record(log,r):
     event=r['event']
     if event not in ('observation','proposal_result','dispatch','receipt','gesture_evidence',
@@ -16,11 +18,22 @@ class Buffer:
         self.last=0
         self.plan=[]
         self.version=0
-    def needs_review(self):
-        return bool(getattr(self.s,'cycle_frame',0) or getattr(self.s,'mismatch_frame',0))
+        self.owner=None
+        self.pressed=False
 
+    def finish(self,i):
+        if self.owner!=i:return
+        self.owner=None
+        if self.pressed:
+            self.pressed=False
+            # Queue behind accepted moves even when parsing, transport or the task was interrupted.
+            release=dict(action='up',intent='release interrupted drag')
+            self.s.enqueue(release)
+            self.s.proposals.add(self.s,i,release,'queued',step=len(self.s.history))
+            self.s.log('release_interrupted',turn=i,step=len(self.s.history))
     def stale_dsl(self,v):
-        return getattr(v,'parallel_dsl',False) and self.needs_review()
+        return getattr(v,'parallel_dsl',False) and v.source<max(
+            getattr(self.s,'cycle_frame',0),getattr(self.s,'mismatch_frame',0))
 
     def update(self,v,i,plan):
         s=self.s
@@ -36,8 +49,17 @@ class Buffer:
             s.log('plan_delta',turn=i,keep=k,append=plan[k:])
     def submit(self,v,i,a):
         s=self.s
-        if self.stale_dsl(v):
-            s.log('obsolete',turn=i,frame=v.source,reason='json_review',action=a)
+        if self.owner is not None and self.owner!=i:
+            raise Replan('another response is streaming an input sequence')
+        if self.owner==i and not self.pressed:
+            # Cut only between gestures when generation outruns delivery.
+            pending=s.history[s.finished:]
+            if sum(row['action']['action'] in ('click','up','drag','path','type','key','scroll')
+                   and row['status']!='superseded' for row in pending)>=MAX_PENDING_GESTURES:
+                raise Replan('observe queued gestures before extending this sequence')
+        # A rejected repetition did not change the screen. Check alternative inputs normally.
+        if self.stale_dsl(v) and (a['action'] in ('done','blocked') or v.source<getattr(s,'mismatch_frame',0)):
+            s.log('obsolete',turn=i,frame=v.source,reason='stale_dsl',action=a)
             raise Replan('review current evidence before further input')
         if v.source<getattr(s,'mismatch_frame',0) and a['action'] in ('done','blocked'):
             s.log('obsolete',turn=i,frame=v.source,reason='effect_mismatch',action=a)
@@ -51,4 +73,7 @@ class Buffer:
         s.detail=v.detail
         s.protocol_error=None
         s.accept(i,a)
+        if getattr(v,'parallel_dsl',False) and a['action'] not in ('done','blocked'):
+            self.owner=i
+            if a['action'] in ('down','up'):self.pressed=a['action']=='down'
         v.count=s.count

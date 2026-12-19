@@ -92,7 +92,10 @@ async def send(s,act,record,ready):
         trace("mouseup")
         s.log('released',step=record['step'],xy=s.cursor)
     record['status']='in flight'
-    ready.set_result(time.monotonic())
+    started=time.monotonic()
+    if getattr(s,'parallel_dsl',False):
+        record['start_ms']=round((started-s.started)*1000)
+    ready.set_result(started)
     if dest:
         s.log('move_start',step=record['step'],dest=dest)
         if approach:

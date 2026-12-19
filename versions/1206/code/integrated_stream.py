@@ -6,6 +6,9 @@ CONTRACT="""Operate the unfamiliar offline application with mouse and keyboard u
 Return one JSON object with observation then commands. For observation use action observe, short visible facts and one criterion per requested outcome, each with name, state (missing/partial/met/unknown), and specific visual evidence. Retain criterion_names in order. Use short descriptions. Check position, relative sizes, and visible selection when relevant. For each requested item distinguish its actual visible features from the intended input. Recheck previously clicked controls if they changed appearance. In commands stream one or more command objects in execution order. Combine independent actions whose targets are visible. Stop proposing actions when their effects must first be observed.
 Use 0..1000 whole-screen coordinates from top left. click(x,y), move(x,y), down, up, drag(x,y,toX,toY), key(value), type(value), scroll(dy), wait(ms). A drag physically moves along a straight segment. Its result depends on the active mode. Include expected_effect for each drag. Use along_path for a narrow trace, beyond_path for a two-dimensional region or outline extending away from the segment, and other for general manipulation. Choose a mode capable of producing that result. Do not assume that a drag changes modes. Keep coordinates within visible boundaries. Use done alone only if all outcomes are visible and met. If unable to continue, use blocked alone and explain in intent."""
 def compact_contract():
+    if os.getenv('PARALLEL_DSL')=='1':
+        from parallel_dsl import CONTRACT as dsl_contract
+        return dsl_contract
     base=CONTRACT.split('Use done alone')[0]
     base=base.replace('observation then commands','observation and decision in the order specified by the schema').replace(
         'In commands stream one or more command objects in execution order.',
@@ -216,9 +219,9 @@ def prepare(chat,user,state,*,observations=None):
         if state.get('detail_request'):
             from visual_control import add_detail
             add_detail(user,state['detail_request'])
-        instruction='DSL only. One plain command OR independent commands each starting with + including the first. Check current mode first. Never batch a mode change with actions using it.'
+        instruction='Start with a DSL command. Each separate segment uses moveX,Y then drag then moveX,Y then release, one command per line. Keep endpoints inside the intended surface. Verify unfamiliar behavior before repeating.'
         if state.get('unobserved_inputs'):
-            instruction+=' Inputs pending. Output wait unless the next action is independent. Prefix independent input with +.'
+            instruction+=' Earlier inputs are pending. Output wait alone until their effects are visible.'
         if state.get('detail_request'):
             instruction+=' Use the full screenshot for coordinates. Avoid repeating an unchanged selection. Act on the current selection if correct.'
         user['content'].append(dict(type='text',text=instruction))

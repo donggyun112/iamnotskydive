@@ -18,7 +18,14 @@ def current(state):
     def command(row):
         action={k:v for k,v in row['action'].items() if k not in ('intent','prediction','expected_effect','purposeful_repeat')}
         return dict(step=row['step'],proposal_id=row.get('proposal_id'),status=row['status'],action=action)
-    view['history']=rows if 'journal' in state else [command(row) for row in recent]
+    if state.get('parallel_dsl'):
+        view['history']=recent
+        journal=view.pop('journal',[])
+        view.pop('journal_seq',None)
+        steps={r['step'] for r in recent}
+        view['recent_effect_mismatches']=[r for r in journal if r['event']=='effect_mismatch' and r['step'] in steps]
+    else:
+        view['history']=rows if 'journal' in state else [command(row) for row in recent]
     feedback=[]
     for p in state.get('proposal_history',[]):
         if p['status']!='queued' and p.get('turn',0)>=state.get('feedback_since',0):

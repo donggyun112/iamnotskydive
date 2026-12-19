@@ -1,8 +1,35 @@
+import asyncio
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
 from types import SimpleNamespace as N
-from rolling import Buffer
+from rolling import Buffer, run
 from incremental import Replan,record
 from freefall_input import current
+
+class SerialRequests(unittest.IsolatedAsyncioTestCase):
+ async def test_next_frame_does_not_start_a_second_request(self):
+    chat=Mock(dsl=False)
+    chat.prepare.return_value={'messages':[{'content':[{'text':'test'}]}]}
+    chat.finish.return_value=(None,{})
+    events=[]
+    async def post(endpoint,body,step):
+        events.append(('start',step))
+        if step==1:
+            s.frames.append(N(n=2,obs={}))
+            await asyncio.sleep(.8)  # Cross the former 700 ms launch interval.
+        else:
+            s.stop='done'
+        events.append(('end',step))
+        return {},0,0
+    with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ',PARALLEL_DSL='0'):
+        s=N(channel=N(chat=chat,post=post),frames=[N(n=1,obs={})],goal='',asset=None,
+            history=[],files=[],journal=[],out=Path(tmp),log=Mock(),snapshot=Mock(),
+            observe_goal=Mock(),reported_inputs=0,boundary=0,timeline=N(committed=2))
+        self.assertEqual(await asyncio.wait_for(run(s),3),'done')
+    self.assertEqual(events,[('start',1),('end',1),('start',2),('end',2)])
+
 class Test(unittest.TestCase):
  def setUp(self):
     self.j=[]

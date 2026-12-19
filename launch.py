@@ -7,7 +7,7 @@ parser.add_argument('game',choices=['pulse','sudoku','stable','move','vanish','d
 parser.add_argument('--signal',choices=list('ABCD'),default='C')
 mode=parser.add_mutually_exclusive_group()
 mode.add_argument('--dsl',dest='mode',action='store_const',const='dsl',help='One short command per request')
-mode.add_argument('--parallel-dsl',dest='mode',action='store_const',const='parallel-dsl',help='1206 streaming commands with overlapping requests')
+mode.add_argument('--parallel-dsl',dest='mode',action='store_const',const='parallel-dsl',help='1206 streaming commands, one inference at a time')
 mode.add_argument('--json',dest='mode',action='store_const',const='json',help='Plan and group independent actions')
 args=parser.parse_args()
 g=args.game

@@ -195,6 +195,10 @@ class Session:
         while True:
             act,record,ready=await self.queue.get()
             try:
+                if (record.get('continuation') and act['action']!='up'
+                        and self.history[record['step']-2]['status']!='ACK'):
+                    record['status']='superseded'
+                    self.log('superseded',step=record['step'])
                 if record['status']!='superseded':
                     if self.frames:self.effects.begin(record['step'],self.frames[-1])
                     if self.reactive and self.frames:self.feedback.begin(self,act)
@@ -292,7 +296,9 @@ class Session:
             raise Replan('newer screen needs a fresh decision')
         import prerequisite
         if prerequisite.enabled():
-            why=prerequisite.reason(self.history,self.boundary,act)
+            # Ordered lines in one DSL response share a snapshot. Only earlier turns need new evidence.
+            rows=self.history[self.boundary:self.prior] if getattr(self,'parallel_dsl',False) else self.history[self.boundary:]
+            why=prerequisite.reason(rows,0,act)
             if why:
                 self.log('dependent_replan',turn=turn,frame=self.source,op=op,reason=why)
                 raise Replan(why)
@@ -325,7 +331,13 @@ class Session:
             if op=='done' and not self.decision.complete:
                 self.stop='done_unverified'
             return
+        self.enqueue(act)
+
+    def enqueue(self,act):
+        n=len(self.history)+1
+        op=act['action']
         record=dict(step=n,action=act,status='queued',proposal_id=f'P{len(self.proposals.rows)+1}')
+        if getattr(self,'parallel_dsl',False) and self.count>1:record['continuation']=True
         if (self.reactive and op=='click') or (op=='drag' and act.get('path_mode')=='track'):
             record['source_frame']=self.source
             self.feedback.sources[n]=getattr(self,'source_view',None) or self.frames[-1]
