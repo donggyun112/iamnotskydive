@@ -10,6 +10,8 @@ cap=float(os.environ.get('CAP',45))
 def record(out,event_name,**data):
  with (out/'grade.jsonl').open('a') as f:print(json.dumps(dict(t=time.monotonic(),event=event_name,**data),ensure_ascii=False),file=f)
 async def arm(p,out):
+ if game=='jspaint':
+  await p.add_style_tag(content='.tools-component { zoom: 2; }')
  await asyncio.sleep(.25)
  await p.screenshot(path=out/'fixture.png')
  def save(msg):

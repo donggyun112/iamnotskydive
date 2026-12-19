@@ -24,14 +24,22 @@ export DOT_ENV="$PWD/.env"
 python launch.py stable
 ```
 
-### 과제별 실행 방식
+### 집 그리기 기본 실험 1206
+
+아래 외부 그림판 설치를 마친 다음 Google Chrome이 설치된 macOS에서 가상 환경을 활성화하고 `python launch.py house1206`을 실행한다. `DOT_ENV`는 위와 같이 지정한다.
+
+이 명령은 `versions/1206`에 보존한 원본 실행 스크립트와 엔진, JS Paint를 사용한다. 도구 모음은 2.5배이고 병렬 JSON 요청은 최대 두 개다. 원본에는 다음 계획 12개 제한이 없다. Chrome 보기 창이 열리며 `BROWSER_EXECUTABLE`, `HEADLESS`, `--dsl`을 지원하지 않는다.
+
+**시간 제한 없이 유료 요청이 계속될 수 있다.** 수동으로 중단하려면 터미널에서 Ctrl+C를 누른다. 창을 닫아도 작업이 계속될 수 있다. 정상 종료 시 출력된 폴더의 `paint-fast-1206/`에서 `end.jpg`, `screen.webm`, `trace.jsonl`을 확인한다.
+
+### 1201 과제별 실행 방식
 
 실행기가 과제 이름으로 기본 모드를 한 번 선택한다. 실행 중에는 모드를 바꾸지 않는다. `--dsl` 또는 `--json`으로 직접 선택할 수 있다.
 
 | 과제 | 기본 모드 | 실행 방식 |
 | --- | --- | --- |
 | pulse, square | DSL | 한 번에 요청 하나, 응답당 한 명령. 클릭이 끝난 뒤 캡처한 화면에서 다음 표적을 찾는다. |
-| paint, sudoku, delayed, stable, move, vanish | JSON | 최대 두 요청을 동시에 처리한다. 목표별 근거와 다음 계획을 유지하고 독립적인 입력을 한 응답에 묶는다. |
+| jspaint, paint, sudoku, delayed, stable, move, vanish | JSON | 최대 두 요청을 동시에 처리한다. 목표별 근거와 다음 계획을 유지하고 독립적인 입력을 한 응답에 묶는다. |
 
 JSON의 다음 계획 목록은 응답당 최대 12개다. 실행 이력과 전체 목표는 계속 전달한다. 기존 버전에서 기본값으로 실행한 pulse와 square를 재현하려면 `--json`을 명시한다.
 
@@ -47,6 +55,23 @@ python launch.py paint
 
 DSL 모드는 `click 363,668`, `move 100,200`, `drag 100,200 300,400`, `key Enter`, `text 5`, `wait`, `done 화면에서 확인한 근거`를 지원한다. 줄바꿈이나 정상 종료 신호가 오면 명령을 검증한다. 화면 관찰과 입력 실행은 계속 독립적으로 진행한다. 클릭 후에는 입력 처리가 끝난 뒤 캡처를 시작한 화면으로 다음 추론을 요청한다. 앱의 처리 결과는 화면에서 다시 확인해야 한다. `done`은 모델의 완료 판단이므로 실제 점수는 `grade.jsonl`에서 확인한다.
 
-기존 게임은 stable, move, vanish, delayed, square 중 하나를 인자로 준다. 예를 들어 python launch.py delayed --signal C 로 시작한다. pulse는 60초 경기와 종료 처리 여유 3초를 두며 paint는 90초, 그 외 과제는 45초다. 게임은 1000×1000 화면에서 실행하고 별도 창에 실시간으로 표시한다. 이 창은 보기 전용이며 창 크기를 바꿔도 게임 좌표는 유지된다. 창 없이 실행하려면 `HEADLESS=1`을 지정한다. runs 아래 출력 폴더에 process.log, 실행 하위 폴더에 screen.webm, end.jpg, grade.jsonl, trace.jsonl이 저장된다. 같은 게임을 다시 실행하면 새 폴더가 생긴다.
+### 외부 그림판 실험
+
+[JS Paint](https://github.com/1j01/jspaint) 원본을 한 번 설치한다. 앱 파일은 이 저장소에서 제외한다. 아래 명령은 실험에 사용한 커밋의 파일만 복사한다.
+
+```sh
+mkdir -p runs/external
+git init -q runs/external/jspaint
+git -C runs/external/jspaint fetch --depth=1 https://github.com/1j01/jspaint.git 53be67ab8c47cc0d2168899e7481bc04839c4c81
+mkdir apps/jspaint && git -C runs/external/jspaint archive FETCH_HEAD | tar -xf - -C apps/jspaint
+```
+
+`python launch.py jspaint`로 실행한다. 앱은 외부 통신이 차단된 새 브라우저 환경에서 열린다. 모델은 화면을 보고 도구와 색을 직접 고른다. `goals/jspaint`의 증기기관차 과제는 120초 동안 진행하며 모델이 먼저 완료를 선언할 수 있다. 최종 화면에서 차체와 운전실의 윤곽과 채색, 창문, 굴뚝과 연기 두 개, 바퀴 세 개와 노란 축, 배경을 확인한다. 자동 채점은 없다.
+
+증기기관차 과제에서는 왼쪽 도구 모음과 도구 옵션을 CSS로 2배 확대한다. 캔버스 크기와 하단 색상표는 유지하고 캔버스 시작 위치는 오른쪽으로 이동한다. 앱 소스는 변경하지 않는다.
+
+### 실행 기록
+
+기존 게임은 stable, move, vanish, delayed, square 중 하나를 인자로 준다. 예를 들어 python launch.py delayed --signal C 로 시작한다. pulse는 60초 경기와 종료 처리 여유 3초를 두며 paint는 90초, jspaint는 120초, 그 외 과제는 45초다. 게임은 1000×1000 화면에서 실행하고 별도 창에 실시간으로 표시한다. 이 창은 보기 전용이며 창 크기를 바꿔도 게임 좌표는 유지된다. 창 없이 실행하려면 `HEADLESS=1`을 지정한다. runs 아래 출력 폴더에 process.log, 실행 하위 폴더에 screen.webm, end.jpg, grade.jsonl, trace.jsonl이 저장된다. 같은 게임을 다시 실행하면 새 폴더가 생긴다.
 
 첫 pulse와 sudoku 실행 후 python inspectgame.py 로 채점 기록을 확인할 수 있다. render.py와 save.py는 1202 당시 영상의 첫 클릭에 맞춘 보조 자료다. 재실행 영상은 screen.webm에서 확인한다. versions/1201 안의 과거 감사·실험용 파일은 이전 로그나 별도 앱이 필요할 수 있다. 과거 로그, API 키, 설치된 라이브러리와 브라우저는 제외했다.

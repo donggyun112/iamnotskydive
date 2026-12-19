@@ -1,0 +1,34 @@
+from mouse import xy
+
+class Replan(ValueError):
+    pass
+
+def pointer_key(a, screen):
+    op = a['action']
+    if op=='path':
+        from pointer_path import waypoints
+        return op,a['interpolation'],tuple(waypoints(a,screen))
+    if op not in ('drag', 'click', 'move'):
+        return None
+    dest = xy(a, ('x','y'), screen)
+    end = xy(a, ('toX','toY'), screen) if op == 'drag' else None
+    return op, dest, end
+
+def dependency(s, act):
+    op = act['action']
+    pending = [r for r in s.history[s.boundary:s.prior] if r['status']!='superseded']
+    if op in ('done', 'blocked') and pending:
+        return pending[-1]['step'], 'completion needs newer evidence'
+    key = pointer_key(act, s.screen)
+    if key:
+        for row in reversed(pending):
+            if pointer_key(row['action'], s.screen) == key:
+                return row['step'], 'same pointer input outstanding at capture'
+    held = s.held
+    for row in s.history[s.finished:]:
+        if row['status']=='superseded':continue
+        kind = row['action']['action']
+        if kind in ('down','up','drag','path','click'):
+            held = kind == 'down'
+    if (op == 'up' and not held) or (op in ('down','click','drag','path') and held):
+        return len(s.history), 'incompatible projected button state'

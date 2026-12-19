@@ -1,0 +1,194 @@
+from scheduling import Replan
+import json,time,os
+from conversation import encode,fingerprint
+
+class SeparatorGuard:
+    """Track JSON separators across chunks without counting whitespace in string values."""
+    def __init__(self):
+        self.quoted=False
+        self.escaped=False
+        self.count=0
+        self.lines=0
+
+    def feed(self,text):
+        for ch in text:
+            if self.quoted:
+                if self.escaped:self.escaped=False
+                elif ch==chr(92):self.escaped=True
+                elif ch=='"':self.quoted=False
+                continue
+            if ch in ' \t\r\n':
+                self.count+=1
+                self.lines+=ch=='\n'
+                if self.lines>=64 or self.count>=256:return True
+            else:
+                self.count=self.lines=0
+                self.quoted=ch=='"'
+        return False
+
+class Decoder:
+    def __init__(self):
+        self.pending=''
+    def feed(self,delta):
+        self.pending+=delta
+        while self.pending.strip():
+            self.pending=self.pending.lstrip()
+            if self.pending.startswith(chr(96)):
+                if chr(10) not in self.pending:break
+                marker,self.pending=self.pending.split(chr(10),1)
+                if marker.strip() not in ('```','```json','```jsonl','```ndjson'):raise ValueError('invalid fence')
+                continue
+            if not self.pending.startswith('{'):raise ValueError('expected object')
+            try:act,n=json.JSONDecoder().raw_decode(self.pending)
+            except json.JSONDecodeError:break
+            self.pending=self.pending[n:]
+            normalized={k.strip():v for k,v in act.items()}
+            if len(normalized)!=len(act):raise ValueError('ambiguous field')
+            if set(normalized)=={'observation','command'}:
+                obs,cmd=normalized['observation'],normalized['command']
+                if not isinstance(obs,dict) or obs.get('action')!='observe':raise ValueError('invalid observation')
+                yield obs
+                if not isinstance(cmd,dict) or not isinstance(cmd.get('action'),str):raise ValueError('invalid command')
+                yield cmd
+                continue
+            act=normalized
+            if type(act.get('action'))!=str:raise ValueError('missing action')
+            yield act
+    def finish(self):
+        if self.pending.strip() not in ('','```'):raise ValueError('incomplete command')
+
+async def post(self,endpoint,body,step):
+    sent=None
+    progress=getattr(self,'progress',None)
+    async def trace(name,info):
+        nonlocal sent
+        if name.endswith('send_request_body.complete'):
+            sent=time.monotonic()
+            if progress:progress.sent=sent
+            self.s.log('sent',step=step,endpoint=endpoint,attempt=self.attempt,reasoning_enabled=body.get('reasoning',{}).get('enabled'),message_digest=fingerprint(body['messages']))
+            if getattr(getattr(self.s,'timeline',None),'all_frames',False):
+                self.s.log('packet_sent',step=step,attempt=self.attempt,digest=fingerprint(body['messages'][-1]['content']))
+    def reply():
+        return dict(choices=[dict(message=dict(content=committed(accepted)))],usage=usage,provider=provider,stream_text=raw)
+    pending_completion=None
+    accepted=[]
+    compact=getattr(self.s,'compact_progress',False)
+    guard=SeparatorGuard() if compact else None
+    previous=None;repeats=0
+    if getattr(getattr(self,'chat',None),'integrated',False):
+        from integrated_stream import Stream
+        parser=Stream(allow_empty=compact)
+    else:parser=Decoder()
+    self.s.request_attempt=self.attempt
+    invalid=None;raw='';usage={};provider=None;done=False;draining=False
+    if hasattr(self,'gateway_http'):
+        client=self.gateway_http
+        data=self.chat.data
+        outgoing=encode(dict(state=json.loads(self.request_state),after=self.s.timeline.committed,
+            group=data.get('patch_group',1),replies=[t['assistant']['content'] for t in data['turns']],
+            session=data['session_id'],step=step,attempt=self.attempt,system=data['config']['system'],
+            digest=fingerprint(body)))
+        self.s.log('control',attempt=self.attempt,bytes=len(outgoing),digest=fingerprint(body),
+                   images=outgoing.count(b'data:image/'))
+    else:
+        client=self.http
+        outgoing=encode(body)
+    async with client.stream('POST',endpoint,content=outgoing,headers={'content-type':'application/json'},extensions={'trace':trace}) as response:
+        if response.is_error:
+            await response.aread()
+        response.raise_for_status()
+        async for line in response.aiter_lines():
+            if not line.startswith('data:'):continue
+            data=line[5:].strip()
+            if data=='[DONE]':
+                done=True
+                break
+            event=json.loads(data)
+            if event.get('error'):raise RuntimeError('stream failed')
+            usage=event.get('usage') or usage
+            provider=event.get('provider') or provider
+            for choice in event.get('choices',[]):
+                delta=choice.get('delta',{}).get('content')
+                if not delta:continue
+                if not raw:self.s.log('first_delta',step=step,attempt=self.attempt)
+                if progress:progress.delta(time.monotonic(),len(delta))
+                raw+=delta
+                self.s.log('delta',step=step,attempt=self.attempt,size=len(delta),fragment=delta)
+                if guard and guard.feed(delta):
+                    self.s.log('whitespace_recovery',step=step,attempt=self.attempt,
+                               newlines=guard.lines,separators=guard.count,accepted=len(accepted))
+                    self.s.protocol_error='Output compact JSON, with no repeated whitespace.'
+                    return reply(),sent,time.monotonic()
+                if invalid or (draining and not compact):continue
+                try:
+                    for act in parser.feed(delta):
+                        if compact and act['action']!='observe':
+                            repeats=repeats+1 if act==previous else 1
+                            previous=act
+                            if (draining or repeats>=4) and hasattr(self.s,'proposals'):
+                                self.s.proposals.add(self.s,step,act,'skipped','prior command held' if draining else 'stream repetition')
+                            if repeats>=4:
+                                self.s.log('repeat_recovery',step=step,attempt=self.attempt,
+                                           repeats=repeats,accepted=len(accepted),draining=draining)
+                                self.s.protocol_error='Repeated identical command. Reassess current pixels and execution history.'
+                                return reply(),sent,time.monotonic()
+                        if draining:continue
+                        if act['action']=='observe':
+                            # Status follows observation in the compact stream. Only defer a
+                            # mismatched completion candidate until its status is known.
+                            if (compact and getattr(parser,'all_met',False) and self.s.criteria
+                                    and [c.get('name') for c in act['criteria']]!=self.s.criteria):
+                                pending_completion=act
+                                continue
+                            self.s.observe_goal(step,act)
+                            accepted.append(act if getattr(self.s,"decision_history",False) else self.s.decision.model_dump())
+                            continue
+                        direct=getattr(getattr(self,'chat',None),'direct',False)
+                        if direct and act['action']=='done' and self.s.decision is None:
+                            self.s.observe_goal(step,dict(action='observe',visible=act.get('visible'),criteria=act.get('criteria')))
+                        if not direct and not getattr(self,'replaying',False) and self.s.decision is None:
+                            raise ValueError('First line must be observe with visible and criteria.')
+                        if progress:progress.protected=True
+                        if getattr(self,'review',None):await self.review.gate(act)
+                        self.s.accept(step,act)
+                        accepted.append(act)
+                    if progress and getattr(parser,'terminal',None):progress.protected=True
+                except Replan as exc:
+                    if os.getenv('DRAIN_REPLAN')=='1':
+                        # Preserve the stream and usage without dispatching dependent commands.
+                        draining=True
+                        self.s.log('stream_draining',step=step,attempt=self.attempt,reason=str(exc))
+                        continue
+                    return reply(),sent,time.monotonic()
+                except ValueError as exc:
+                    invalid=str(exc)[:240]
+                    self.s.protocol_error=invalid
+    self.s.log('stream_end',step=step,complete=done)
+    if not done:invalid=invalid or 'incomplete stream'
+    if not invalid and not draining:
+        try:
+            parser.finish()
+            terminal=getattr(parser,'terminal',None)
+            if pending_completion is not None:
+                if not terminal or terminal['action']!='done':
+                    raise ValueError('reuse criterion_names verbatim in order')
+                self.s.observe_goal(step,pending_completion,completed=True)
+                accepted.append(pending_completion)
+            if terminal:
+                if getattr(self,'review',None):await self.review.gate(terminal)
+                self.s.accept(step,terminal)
+                accepted.append(terminal)
+        except Replan as exc:
+            draining=True
+            self.s.log('stream_draining',step=step,attempt=self.attempt,reason=str(exc))
+        except ValueError as exc:invalid=str(exc)
+    if compact and done and accepted and len(accepted)==1 and not invalid and not draining:
+        self.s.log('observe_only',step=step)
+    if not accepted and not invalid and not draining:invalid='Expected executable JSON command.'
+    if invalid:
+        self.s.protocol_error=invalid
+        self.s.log('format_error',step=step,reason=invalid)
+    return reply(),sent,time.monotonic()
+
+def committed(actions):
+    return '\n'.join(json.dumps(a,ensure_ascii=False) for a in actions)
