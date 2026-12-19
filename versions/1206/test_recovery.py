@@ -23,7 +23,6 @@ def frame(n, change=None, finished=1):
 class RecoveryTest(unittest.TestCase):
     def setUp(self):
         self.feedback = Feedback()
-        self.feedback.recovery = True
         self.action = dict(action='drag', expected_effect='beyond_path',
                            prediction={'expected':'opaque text'})
         row = dict(step=1, action=self.action, status='ACK')
@@ -90,8 +89,8 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(self.session.history[0]['path_effect'],'unknown')
         self.assertFalse(hasattr(self.session,'mismatch_frame'))
 
-    def test_disabled(self):
-        self.feedback.recovery=False
+    def test_unconfirmed_input_has_no_observation_receipt(self):
+        self.session.history[0]['status']='unconfirmed'
         self.observe()
         self.assertNotIn('observed_frame',self.session.history[0])
         self.assertFalse(hasattr(self.session,'mismatch_frame'))
@@ -126,8 +125,7 @@ class DuplicateTest(unittest.TestCase):
                 row=dict(action={'action':op,field:old},step=4,status='ACK')
                 act={'action':op,field:new,'independent':True,'intent':'changed wording'}
                 s=SimpleNamespace(history=[None]*3+[row],boundary=3,prior=4,finished=4,
-                                  held=False,screen=(1000,1000),feedback=Feedback())
-                s.feedback.recovery=True
+                                  held=False,screen=(1000,1000))
                 self.assertEqual(dependency(s,act)[0],4)
                 self.assertIsNone(dependency(s,{**act,field:different}))
                 s.boundary=4
@@ -135,8 +133,5 @@ class DuplicateTest(unittest.TestCase):
                 s.boundary=s.prior=3
                 self.assertIsNone(dependency(s,act))
                 s.prior=4
-                s.feedback.recovery=False
-                self.assertIsNone(dependency(s,act))
-                s.feedback.recovery=True
                 row['status']='superseded'
                 self.assertIsNone(dependency(s,act))

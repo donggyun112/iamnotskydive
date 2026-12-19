@@ -24,7 +24,7 @@ def dependency(s, act):
         for row in reversed(pending):
             if pointer_key(row['action'], s.screen) == key:
                 return row['step'], 'same pointer input outstanding at capture'
-    if pending and op in ('key','type','scroll') and s.feedback.recovery:
+    if pending and op in ('key','type','scroll'):
         for row in reversed(pending):
             if row['action']['action']!=op or row['status'] not in ('queued','in flight','ACK'):continue
             try:

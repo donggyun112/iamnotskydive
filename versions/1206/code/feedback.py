@@ -1,7 +1,6 @@
 """Use captured pixels for target continuity and completed gesture evidence."""
 from collections import deque
 import base64
-import os
 import cv2 as cv
 import numpy as np
 from temporal import decode
@@ -105,7 +104,6 @@ class Feedback:
         self.last=None
         self.sources={}
         self.samples=deque()
-        self.recovery=os.getenv('EFFECT_RECOVERY')=='1'
         self.pending_review=None
         self.observed=0
 
@@ -131,7 +129,7 @@ class Feedback:
         self.start=None
 
     def observe(self,s,after):
-        if self.recovery and after.finished>self.observed:
+        if after.finished>self.observed:
             for row in s.history[self.observed:after.finished]:
                 if row['status']=='ACK':row['observed_frame']=after.n
             self.observed=after.finished
@@ -158,7 +156,7 @@ class Feedback:
                     farther_from_local_color=result['farther_from_local_color'])
             self.last=result
             s.log('gesture_evidence',**result)
-            if self.recovery and record.get('status')=='ACK':
+            if record.get('status')=='ACK':
                 record['path_effect']='unknown'
                 if before.finished!=record['step']-1 or not isolated(s,after,record['step']):continue
                 record['path_effect']=path_effect(result)
