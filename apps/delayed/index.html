@@ -1,0 +1,32 @@
+<!doctype html><meta charset=utf-8><title>Signals</title>
+<style>
+body{margin:0;background:#132235;color:white;font:26px system-ui;overflow:hidden;text-align:center}
+header{margin-top:46px;letter-spacing:5px}h1{font-size:48px}#pad,#goal{position:absolute;width:134px;height:134px;border-radius:50%;display:grid;place-items:center;font-weight:700}
+#pad{top:358px;left:573px;background:#ffe18c;color:#132235;cursor:grab;user-select:none}
+#goal{right:22px;top:32px;outline:4px dashed #b4ffab;color:#b4ffab}
+footer{position:absolute;bottom:60px;width:100%}button{margin:10px;font: bold 36px system-ui;background:white;border-radius:12px;border:0;width:165px;padding:20px;cursor:pointer}
+</style>
+<header>SIGNALS</header><h1 id="statusText">Waiting</h1><div id="goal">END</div><div id="pad">START</div>
+<footer><button>A</button><button>B</button><button>C</button><button>D</button></footer>
+<script>
+let active=false, landed=false, answer=''
+pad.onpointerdown=e=>{
+ if(landed)return
+ active=true
+ pad.setPointerCapture(e.pointerId)
+ setTimeout(()=>{if(!active)return
+ answer='ABCD'[window.signalIndex ?? crypto.getRandomValues(new Uint8Array(1))[0]%4]
+ document.body.style.background='#7542a9'
+ statusText.textContent='Target '+answer
+ },250)
+}
+pad.onpointermove=e=>{if(active){pad.style.left=e.clientX-67+'px';pad.style.top=e.clientY-67+'px'}}
+pad.onpointerup=e=>{
+ if(!active)return
+ active=false
+ landed=Math.hypot(e.clientX-(innerWidth-89),e.clientY-99)<67
+ if(landed)pad.textContent='OK'
+ else {pad.style.left='573px';pad.style.top='358px';statusText.textContent='Retry'}
+}
+document.querySelectorAll('button').forEach(b=>b.onclick=()=>statusText.textContent=landed&&b.textContent===answer?'Complete':'Try again · '+answer)
+</script>

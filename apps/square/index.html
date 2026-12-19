@@ -1,0 +1,42 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Shift · 사각형 클릭</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f4ee;color:#192b29;font-family:system-ui,sans-serif}
+main{width:min(95%,1400px);margin:auto}header,footer,section{display:flex;align-items:center;justify-content:space-between;gap:18px}header{height:104px}h1{margin:0;font:900 34px Arial;letter-spacing:-2px}h1 i{display:inline-block;width:23px;height:23px;transform:skew(-10deg);background:#fc582c;margin-right:12px}section{gap:34px}small{color:#57665e;font-size:13px}b{font:600 26px ui-monospace,monospace;margin-left:10px;font-variant-numeric:tabular-nums}button{background:none;border:1px solid #b7beb6;border-radius:30px;font:inherit;font-size:14px;padding:10px 19px;cursor:pointer}button:hover{background:white}
+canvas{display:block;width:100%;height:calc(100dvh - 181px);min-height:280px;border-radius:18px;box-shadow:0 0 0 1px #d9dfd9;background:radial-gradient(circle,#dbe1db 1px,transparent 1.3px) 0 0/24px 24px,#fff;touch-action:manipulation;cursor:none}footer{height:74px;font-size:15px;color:#51605c}footer span{color:#697771;font:12px monospace;letter-spacing:2px}svg{display:none;position:fixed;pointer-events:none;filter:drop-shadow(0 1px 2px #0003)}
+@media(max-width:680px){section{gap:10px}h1{font-size:23px}h1 i{width:16px;height:16px;margin-right:5px}small{display:block}b{font-size:19px;margin:0}button{padding:7px 10px}footer span{display:none}footer{font-size:13px}}
+</style>
+<main><header><h1><i></i>SHIFT</h1><section><div><small>적중</small><b id="hits">00</b></div><div><small>빗나감</small><b id="miss">00</b></div><button id="reset">다시 시작</button></section></header>
+<canvas aria-label="플레이 영역"></canvas><footer>주황색 사각형을 누르면 다른 곳으로 이동합니다.<span>NO TIME LIMIT</span></footer></main>
+<svg width="25" height="32" viewBox="0 0 25 32"><path d="M2 2L22 17 13 18 18 28 13 30 8 20 2 26Z" fill="#142927" stroke="white" stroke-width="2"/></svg>
+<script>
+const c=document.querySelector('canvas'),g=c.getContext('2d'),pointer=document.querySelector('svg')
+let x,y,size,w,h,hit=0,missed=0
+function paint(){
+ g.clearRect(0,0,w,h);g.fillStyle='#ff592e';g.beginPath();g.roundRect(x,y,size,size,7);g.fill()
+ document.querySelector('#hits').textContent=String(hit).padStart(2,'0')
+ document.querySelector('#miss').textContent=String(missed).padStart(2,'0')
+}
+function spawn(){
+ let a,b,tries=0
+ do{a=Math.round(10+Math.random()*(w-size-20));b=Math.round(10+Math.random()*(h-size-20))}
+ while(Math.hypot(a-x,b-y)<Math.max(1.5*size,Math.min(w,h)*.37)&&++tries<80)
+ if(Math.abs(a-x)<size&&Math.abs(b-y)<size){if(w>=h)a=x<w/2?w-size-10:10;else b=y<h/2?h-size-10:10}
+ x=a;y=b;paint()
+}
+function resize(){
+ const oldW=w,oldH=h,oldS=size
+ w=c.clientWidth;h=c.clientHeight;size=Math.round(Math.min(112,Math.min(w,h)*.18))
+ const d=devicePixelRatio;c.width=Math.round(w*d);c.height=Math.round(h*d);g.setTransform(d,0,0,d,0,0)
+ if(!oldW)return spawn()
+ x=Math.round(x/(oldW-oldS)*(w-size));y=Math.round(y/(oldH-oldS)*(h-size));paint()
+}
+resize();window.addEventListener('resize',resize)
+c.onpointermove=e=>{pointer.style.cssText='display:block;left:'+(e.clientX-2)+'px;top:'+(e.clientY-2)+'px'}
+c.onpointerleave=()=>pointer.style.display='none'
+c.onclick=e=>{
+ const r=c.getBoundingClientRect(),px=e.clientX-r.left,py=e.clientY-r.top
+ const ok=px>=x&&px<x+size&&py>=y&&py<y+size
+ if(ok){hit++;spawn()}else{missed++;paint()}
+}
+document.querySelector('#reset').onclick=()=>{hit=missed=0;spawn()}
+</script></html>

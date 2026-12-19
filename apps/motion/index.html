@@ -1,0 +1,28 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><title>TRACE · 이동 표적</title>
+<style>
+body{margin:0;background:#192832;color:white;font:22px system-ui}header,footer{height:11vh;display:flex;align-items:center;justify-content:space-between;margin:0 4vw}strong{letter-spacing:.16em;color:#a0fc8f}#board{display:block;width:100%;height:77vh}footer{font-size:17px;color:#c9dce6}output{font-variant-numeric:tabular-nums}
+</style>
+<header><strong>TRACE</strong><output>적중 0　빗나감 0</output></header>
+<img id="board" draggable="false" alt="표적판"><footer>초록 점을 한 번 누르세요. 점이 없으면 누르지 마세요.</footer>
+<script>
+const mode=window.fixture||'move', board=document.querySelector('#board')
+const pics=[0,1].map(i=>{let img=new Image;img.src=mode+'-1-t'+i+'.png';return img})
+board.src=pics[0].src
+let changed=false,started=false,hits=0,miss=0
+const report=()=>document.querySelector('output').textContent='적중 '+hits+'　빗나감 '+miss
+document.addEventListener('pointermove',e=>{
+ const distance=Math.hypot(e.clientX-innerWidth/2,e.clientY-innerHeight/2)
+ if(started||distance<4||distance>32)return
+ started=true
+ setTimeout(()=>{changed=true;board.src=pics[1].src},window.delayMs??500)
+})
+// Ground truth is used by this page only for grading actual clicks.
+document.addEventListener('click',e=>{
+ const r=board.getBoundingClientRect()
+ const x=(e.clientX-r.left)*520/r.width,y=(e.clientY-r.top)*400/r.height
+ const p={stable:[[344,63],[344,63]],move:[[344,119],[400,343]],vanish:[[232,343],null]}[mode][+changed]
+ const ok=p&&Math.hypot(x-p[0],y-p[1])<=12
+ if(ok)hits++;else miss++
+ report()
+})
+</script></html>

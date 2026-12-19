@@ -1,0 +1,50 @@
+<!doctype html><html lang="ko"><meta charset=utf-8><title>Sudoku</title>
+<style>
+*{box-sizing:border-box}body{background:#f7f5ef;color:#192e45;font:22px system-ui;margin:0;user-select:none}
+main{width:738px;margin:auto}header{height:95px;display:flex;align-items:center;justify-content:space-between}b{letter-spacing:4px}output{color:#2d6578;font-weight:600}
+#grid{display:grid;grid-template-columns:repeat(9,1fr);border:3px solid #223f58;background:#fff}
+.cell{display:grid;place-items:center;height:81px;border-right:1px solid #c4cfdb;border-bottom:1px solid #c4cfdb;font-size:40px;font-weight:600}
+.cell:nth-child(3n){border-right:3px solid #223f58}.cell:nth-child(9n){border-right:0}
+.cell:nth-child(n+19):nth-child(-n+27),.cell:nth-child(n+46):nth-child(-n+54){border-bottom:3px solid #223f58}
+.free{color:#076ac5;background:#eef7fc}.bad{background:#ffe2de;color:#b43736}.focus{box-shadow:inset 0 0 0 4px #1480c6;background:#cde5fc}
+#keys{display:grid;grid-template-columns:repeat(9,1fr);gap:7px;margin:19px 0 13px}button{border:1px solid #bed2db;border-radius:10px;color:#175b8d;background:#e2edf4;font-size:35px;height:70px}
+footer{text-align:center;color:#475e74;font-size:19px}
+</style>
+<main><header><b>SUDOKU</b><output></output></header><div id=grid></div><div id=keys></div><footer>빈칸 선택 후 숫자 입력　·　방향키로 이동　·　Backspace로 지우기</footer></main>
+<script>
+const out=document.querySelector('output'),cells=[],given=[],vals=[]
+let selected=-1,done=false
+const code=i=>1+(i%9+Math.floor(i/9)*3+Math.floor(i/27))%9
+const perm=[6,4,1,7,3,9,8,5,2]
+const blanks=[1,5,12,16,18,24,29,35,40,42,45,52,57,62,64,67,74,77]
+for(let i=0;i<81;i++){
+ given[i]=!blanks.includes(i)
+ vals[i]=given[i]?perm[code(i)-1]:0
+ const cell=document.createElement('div');cell.onclick=()=>{if(!done){selected=i;paint()}}
+ grid.append(cell);cells.push(cell)}
+const region=i=>Math.floor(i/27)*3+Math.floor((i%9)/3)
+function conflict(i){return vals[i]&&vals.some((v,j)=>j!==i&&v===vals[i]&&(Math.floor(i/9)===Math.floor(j/9)||i%9===j%9||region(i)===region(j)))}
+function paint(){
+ let remaining=0,errors=0
+ cells.forEach((e,i)=>{const bad=!given[i]&&conflict(i);if(bad)errors++
+ if(!vals[i])remaining++
+ e.className='cell'+(!given[i]?' free':'')+(selected===i?' focus':'')+(bad?' bad':'')
+ e.textContent=vals[i]||''})
+ done=remaining===0&&errors===0
+ out.textContent=done?'완성 ✓':'빈칸 '+remaining+'　오류 '+errors
+ return {remaining,errors,done}}
+function input(n){
+ if(done)return
+ const allowed=selected>=0&&!given[selected]
+ if(allowed)vals[selected]=n
+ const state=paint()
+ console.debug('grade='+JSON.stringify({kind:'entry',ms:performance.now(),score:out.textContent,selected,n,allowed,...state}))}
+for(let i=1;i<=9;i++){const b=document.createElement('button');b.textContent=i;b.onclick=()=>input(i);keys.append(b)}
+document.addEventListener('keydown',e=>{
+ if(done)return
+ if(/^[1-9]$/.test(e.key))input(Number(e.key))
+ else if(['Backspace','Delete','0'].includes(e.key))input(0)
+ else if(e.key.startsWith('Arrow')){e.preventDefault();const a={ArrowLeft:-1,ArrowRight:1,ArrowUp:-9,ArrowDown:9}
+ selected=selected<0?0:Math.min(80,Math.max(0,selected+a[e.key]));paint()}})
+paint()
+</script>
