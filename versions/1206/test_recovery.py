@@ -1,14 +1,16 @@
 """PYTHONPATH=versions/1206/code python -m unittest discover -s versions/1206"""
 import base64
+import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import cv2 as cv
 import numpy as np
 
 from feedback import Feedback
 from incremental import Buffer, record
+from integrated_stream import Stream, format_stream
 from scheduling import Replan, dependency
 
 
@@ -113,6 +115,42 @@ class RecoveryTest(unittest.TestCase):
         v.source=3
         buf.update(v,2,['fresh'])
         self.assertEqual(buf.plan,['fresh'])
+
+
+class DecisionFirstTest(unittest.TestCase):
+    def test_order_only_changes_for_ordinary_rolling_turns(self):
+        with patch.dict('os.environ',ROLLING_TRIAL='1'):
+            for full in (True,False):
+                schema=format_stream(compact=True,full=full)['json_schema']['schema']
+                order=['observation','decision'] if full else ['decision','observation']
+                self.assertEqual(list(schema['properties']),order)
+                self.assertEqual(schema['required'],order)
+
+    def test_command_before_observation_and_no_partial_dispatch(self):
+        stream=Stream(allow_empty=True,decision_first=True)
+        cmd=dict(action='click',x=10,y=20,independent=True)
+        decision=json.dumps(dict(decision=dict(status='ongoing',commands=[cmd])))
+        prefix=decision[:decision.index(']')]
+        self.assertEqual(list(stream.feed(prefix[:-1])),[])
+        self.assertEqual(list(stream.feed(prefix[-1])),[cmd])
+        with self.assertRaises(ValueError):stream.finish()
+        obs=dict(action='observe',visible='target present',criteria=[],future=[])
+        tail=']},"observation":'+json.dumps(obs)+'}'
+        self.assertEqual([item for char in tail for item in stream.feed(char)],[obs])
+        stream.finish()
+
+    def test_completion_requires_trailing_evidence(self):
+        for criteria in ([],[dict(name='goal',state='met',evidence='visible')]):
+            stream=Stream(allow_empty=True,decision_first=True)
+            self.assertEqual(list(stream.feed('{"decision":{"status":"completed"},')),[])
+            self.assertIsNone(stream.terminal)
+            tail='"observation":'+json.dumps(dict(action='observe',visible='ok',criteria=criteria))+'}'
+            if not criteria:
+                with self.assertRaises(ValueError):list(stream.feed(tail))
+            else:
+                list(stream.feed(tail))
+                stream.finish()
+                self.assertEqual(stream.terminal['action'],'done')
 
 
 class DuplicateTest(unittest.TestCase):

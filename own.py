@@ -1,7 +1,8 @@
 from common import *
 import sys
 v=int(os.environ['VER'])
-sys.path.insert(0,str(base/'versions'/str(v)))
+source=base/'versions'/str(v)
+sys.path.insert(0,str(source/'code' if v==1206 else source))
 os.environ.update(EVENT_REQUESTS=str(int(v>=1183)),SLOW_PARALLEL=str(int(v>=1191)),ROLLING_TRIAL=str(int(v!=1127)),STREAM_PATHS=str(int(v>=1183)),INPUT_CAUSALITY='1',FREEFALL_INPUT='1',INDEPENDENT_READER='0',CROSS_TURN_SHEETS='1',LIVE_GATEWAY='0',CLOCK_STEERING='0',QWEN_REASONING='0',REPLAY_SEED='1063',MOVE_INTERVAL_MS='16' if slow else '4',MIN_MOVE_MS='1280' if slow else '0',FULL_HISTORY='1',HISTORY_DEDUP='1',VISUAL_CONTROL='1',PREDICTIONS='1')
 import run_house as a
 from integrated_stream import compact_contract

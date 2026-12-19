@@ -1,14 +1,23 @@
-import asyncio as aio, time, copy, json
+import asyncio as aio, time, copy, json, os
 from incremental import Buffer
 from inference_progress import Progress, victim
 
 async def run(s):
     s.stop=None
     buf=Buffer(s)
+    s.parallel_dsl=os.getenv('PARALLEL_DSL')=='1'
+    if s.parallel_dsl:
+        from operator_prompt import compose
+        from parallel_dsl import CONTRACT
+        dsl_system,digest=compose(CONTRACT)
+        s.log('dsl_prompt',sha256=digest)
     active=set()
     progress={}
     replacing=None
     async def one(i,f):
+        if s.parallel_dsl and buf.needs_review():
+            s.parallel_dsl=False
+            s.log('json_review',step=i,frame=f.n)
         v=copy.copy(s)
         v.count=0
         v.accept=lambda turn,act:buf.submit(v,turn,act)
@@ -26,11 +35,13 @@ async def run(s):
         def read(turn,act,*,completed=False):
             clean=dict(act)
             future=clean.pop('future',None)
-            observe(turn,clean,completed=completed)
+            observe(turn,clean,completed=completed,after_inputs=True)
             if isinstance(future,list) and all(isinstance(x,str) for x in future):
                 v.future=future
         v.observe_goal=read
+        if v.parallel_dsl:state['parallel_dsl']=True
         body=c.chat.prepare(i,state)
+        if v.parallel_dsl:body['messages'][0]=dict(role='system',content=dsl_system)
         (s.out/f'input-{i}.json').write_text(json.dumps(body['messages'][-1]['content'][0]['text'],ensure_ascii=False))
         body.update(stream=True,stream_options={'include_usage':True})
         obj,sent,received=await c.post('chat/completions',body,i)

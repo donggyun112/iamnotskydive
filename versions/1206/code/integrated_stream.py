@@ -7,7 +7,7 @@ Return one JSON object with observation then commands. For observation use actio
 Use 0..1000 whole-screen coordinates from top left. click(x,y), move(x,y), down, up, drag(x,y,toX,toY), key(value), type(value), scroll(dy), wait(ms). A drag physically moves along a straight segment. Its result depends on the active mode. Include expected_effect for each drag. Use along_path for a narrow trace, beyond_path for a two-dimensional region or outline extending away from the segment, and other for general manipulation. Choose a mode capable of producing that result. Do not assume that a drag changes modes. Keep coordinates within visible boundaries. Use done alone only if all outcomes are visible and met. If unable to continue, use blocked alone and explain in intent."""
 def compact_contract():
     base=CONTRACT.split('Use done alone')[0]
-    base=base.replace('observation then commands','observation then decision').replace(
+    base=base.replace('observation then commands','observation and decision in the order specified by the schema').replace(
         'In commands stream one or more command objects in execution order.',
         'Choose decision.status first. If every outcome is visibly met, return {"status":"completed"} alone as decision. If unable to proceed return {"status":"blocked"} and explain in observation.visible. Neither terminal decision accepts commands. Otherwise use {"status":"ongoing","commands":[]} and stream useful inputs in order inside commands.')
     return base.replace(
@@ -81,6 +81,9 @@ def format_stream(review=None,compact=False,full=True,visual=False,targets=None)
         node['properties']['decision']=dict(anyOf=[branch('completed'),branch('blocked'),
                                                     branch('ongoing',commands=commands)])
         node['required']=['observation','decision']
+        if not full and os.getenv('ROLLING_TRIAL')=='1':
+            node['properties']=dict(decision=node['properties']['decision'],observation=observation)
+            node['required']=['decision','observation']
     return spec
 
 def focus(user,state):
@@ -209,6 +212,19 @@ def prepare(chat,user,state,*,observations=None):
     if enabled() and 'journal' in meta:
         meta={'goal':meta['goal'],'journal':meta['journal'],**meta}
     user['content'][0]['text']=encode(meta).decode()
+    if state.get('parallel_dsl'):
+        if state.get('detail_request'):
+            from visual_control import add_detail
+            add_detail(user,state['detail_request'])
+        instruction='DSL only. One plain command OR independent commands each starting with + including the first. Check current mode first. Never batch a mode change with actions using it.'
+        if state.get('unobserved_inputs'):
+            instruction+=' Inputs pending. Output wait unless the next action is independent. Prefix independent input with +.'
+        if state.get('detail_request'):
+            instruction+=' Use the full screenshot for coordinates. Avoid repeating an unchanged selection. Act on the current selection if correct.'
+        user['content'].append(dict(type='text',text=instruction))
+        return dict(model=MODEL,provider=dict(order=['DeepInfra'],allow_fallbacks=False),
+                    session_id=chat.data['session_id'],messages=prefix+[user],temperature=0.3,
+                    reasoning={'enabled':False})
     instruction='Use the latest screen to compare the intended effect with the visible result. State the active mode only if visible. Keep a continuous gesture together. If an outcome is uncertain, inspect it before issuing dependent actions.'
     if facts:
         from visual_geometry import regions,nearby_edges
@@ -239,6 +255,8 @@ def prepare(chat,user,state,*,observations=None):
             instruction+=' Reconsider pending_intent against the newest full screen and the original goal. If still needed and visible, issue the actual input at its current location now. If not visible, inspect or restore the prerequisite. Never replay a superseded coordinate blindly.'
         instruction+=(' Provide the complete goal criteria now.' if full else
                       ' Use criteria: [] for ordinary work. Include every criterion with current visual evidence for completed.')
+        if not full and os.getenv('ROLLING_TRIAL')=='1':
+            instruction+=' Check the goal and current pixels first. Output decision first, then observation about the source frame. Keep intent and predictions terse. Use future: [] if no further plan is needed.'
     if state.get('visual_control'):
         instruction+=' Use inspect(x,y) to request enlarged evidence without touching the app. End that sequence there. Set purposeful_repeat false unless the user task requires repeated identical inputs. For drag use fixed for absolute coordinates, track only for a distinct visible destination that may move while dragging.'
         if (state.get('last_gesture') or {}).get('change_confined_to_pointer_regions'):
@@ -256,38 +274,43 @@ def prepare(chat,user,state,*,observations=None):
                 reasoning={'enabled':os.getenv('QWEN_REASONING','0')=='1'},response_format=format_stream(None,compact,full,state.get('visual_control',False),state.get('observed_predictions')))
 
 class Stream:
+    leading=re.compile(r'^\{\s*"decision"\s*:\s*\{\s*"status"\s*:\s*"(ongoing|completed|blocked)"')
+    trailing=re.compile(r'^,\s*"observation"\s*:\s*')
     start=re.compile(r'^\{\s*"observation"\s*:\s*')
     commands=re.compile(r'^,\s*"commands"\s*:\s*\[')
     decision=re.compile(r'^,\s*"decision"\s*:\s*\{\s*"status"\s*:\s*"(ongoing|completed|blocked)"')
-    def __init__(self,allow_empty=False):
+    def __init__(self,allow_empty=False,decision_first=False):
+        self.decision_first=decision_first
         self.status=None
         self.terminal=None
         self.allow_empty=allow_empty
         self.pending=''
-        self.phase='start'
+        self.phase='leading' if decision_first else 'start'
         self.count=0
+    def validate_status(self):
+        if self.status=='ongoing':
+            if self.all_met:raise ValueError('All criteria met. Recheck and select completed before proposing inputs.')
+            return
+        if self.status=='completed' and not self.all_met:
+            raise ValueError('completed requires every criterion visibly met')
+        self.terminal=dict(action='done' if self.status=='completed' else 'blocked',intent=self.visible)
+
     def feed(self,delta):
         self.pending+=delta
         while self.pending.strip():
             self.pending=self.pending.lstrip()
-            if self.phase=='decision':
-                match=self.decision.match(self.pending)
+            if self.phase in ('leading','decision'):
+                match=getattr(self,self.phase).match(self.pending)
                 if not match:return
                 self.status=match[1]
                 self.pending=self.pending[match.end():]
-                if self.status=='ongoing':
-                    if self.all_met:raise ValueError('All criteria met. Recheck and select completed before proposing inputs.')
-                    self.phase='commands'
-                else:
-                    if self.status=='completed' and not self.all_met:
-                        raise ValueError('completed requires every criterion visibly met')
-                    self.terminal=dict(action='done' if self.status=='completed' else 'blocked',intent=self.visible)
-                    self.phase='end'
-            elif self.phase in ('start','commands'):
+                if not self.decision_first:self.validate_status()
+                self.phase='commands' if self.status=='ongoing' else 'end'
+            elif self.phase in ('start','commands','trailing'):
                 match=getattr(self,self.phase).match(self.pending)
                 if not match:return
                 self.pending=self.pending[match.end():]
-                self.phase='observation' if self.phase=='start' else 'action'
+                self.phase='action' if self.phase=='commands' else 'observation'
             elif self.allow_empty and self.phase=='action' and not self.count and self.pending.startswith(']'):
                 self.pending=self.pending[1:]
                 self.phase='end'
@@ -303,6 +326,9 @@ class Stream:
                         self.visible=obj.get('visible')
                         criteria=obj.get('criteria') or []
                         self.all_met=bool(criteria) and all(isinstance(c,dict) and c.get('state')=='met' for c in criteria)
+                        if self.decision_first:
+                            self.validate_status()
+                            self.phase='outer'
                 else:
                     if self.allow_empty and obj.get('action') in ('done','blocked','wait'):raise ValueError('expected input command')
                     if not isinstance(obj.get('action'),str) or obj['action']=='observe':raise ValueError('invalid command')
@@ -314,6 +340,7 @@ class Stream:
                 self.pending=self.pending[1:]
             elif self.phase=='end' and self.pending[0]=='}':
                 self.phase='outer' if self.allow_empty else 'finished'
+                if self.decision_first:self.phase='trailing'
                 self.pending=self.pending[1:]
             elif self.phase=='outer' and self.pending[0]=='}':
                 self.phase='finished'

@@ -73,11 +73,16 @@ async def post(self,endpoint,body,step):
     pending_completion=None
     accepted=[]
     compact=getattr(self.s,'compact_progress',False)
-    guard=SeparatorGuard() if compact else None
+    dsl=compact and getattr(self.s,'parallel_dsl',False)
+    guard=SeparatorGuard() if compact and not dsl else None
     previous=None;repeats=0
-    if getattr(getattr(self,'chat',None),'integrated',False):
+    if dsl:
+        from parallel_dsl import Lines
+        parser=Lines()
+    elif getattr(getattr(self,'chat',None),'integrated',False):
         from integrated_stream import Stream
-        parser=Stream(allow_empty=compact)
+        schema=body.get('response_format',{}).get('json_schema',{}).get('schema',{})
+        parser=Stream(allow_empty=compact,decision_first=compact and schema.get('required')==['decision','observation'])
     else:parser=Decoder()
     self.s.request_attempt=self.attempt
     invalid=None;raw='';usage={};provider=None;done=False;draining=False
@@ -109,11 +114,13 @@ async def post(self,endpoint,body,step):
             provider=event.get('provider') or provider
             for choice in event.get('choices',[]):
                 delta=choice.get('delta',{}).get('content')
-                if not delta:continue
-                if not raw:self.s.log('first_delta',step=step,attempt=self.attempt)
-                if progress:progress.delta(time.monotonic(),len(delta))
-                raw+=delta
-                self.s.log('delta',step=step,attempt=self.attempt,size=len(delta),fragment=delta)
+                flush=dsl and choice.get('finish_reason')=='stop'
+                if not delta and not flush:continue
+                if delta:
+                    if not raw:self.s.log('first_delta',step=step,attempt=self.attempt)
+                    if progress:progress.delta(time.monotonic(),len(delta))
+                    raw+=delta
+                    self.s.log('delta',step=step,attempt=self.attempt,size=len(delta),fragment=delta)
                 if guard and guard.feed(delta):
                     self.s.log('whitespace_recovery',step=step,attempt=self.attempt,
                                newlines=guard.lines,separators=guard.count,accepted=len(accepted))
@@ -121,7 +128,7 @@ async def post(self,endpoint,body,step):
                     return reply(),sent,time.monotonic()
                 if invalid or (draining and not compact):continue
                 try:
-                    for act in parser.feed(delta):
+                    for act in parser.feed((delta or '')+'\n' if flush else delta):
                         if compact and act['action']!='observe':
                             repeats=repeats+1 if act==previous else 1
                             previous=act
@@ -141,12 +148,12 @@ async def post(self,endpoint,body,step):
                                 pending_completion=act
                                 continue
                             self.s.observe_goal(step,act)
-                            accepted.append(act if getattr(self.s,"decision_history",False) else self.s.decision.model_dump())
+                            accepted.insert(0,act if getattr(self.s,"decision_history",False) else self.s.decision.model_dump())
                             continue
-                        direct=getattr(getattr(self,'chat',None),'direct',False)
+                        direct=dsl or getattr(getattr(self,'chat',None),'direct',False)
                         if direct and act['action']=='done' and self.s.decision is None:
                             self.s.observe_goal(step,dict(action='observe',visible=act.get('visible'),criteria=act.get('criteria')))
-                        if not direct and not getattr(self,'replaying',False) and self.s.decision is None:
+                        if not direct and not getattr(self,'replaying',False) and self.s.decision is None and not getattr(parser,'decision_first',False):
                             raise ValueError('First line must be observe with visible and criteria.')
                         if progress:progress.protected=True
                         if getattr(self,'review',None):await self.review.gate(act)
@@ -169,6 +176,11 @@ async def post(self,endpoint,body,step):
         try:
             parser.finish()
             terminal=getattr(parser,'terminal',None)
+            if dsl and parser.plan is not None:self.s.future=parser.plan
+            if dsl and terminal and terminal['action']=='done':
+                proof=terminal['intent']
+                self.s.observe_goal(step,dict(action='observe',visible=proof,
+                    criteria=[dict(name=self.s.goal,state='met',evidence=proof)]))
             if pending_completion is not None:
                 if not terminal or terminal['action']!='done':
                     raise ValueError('reuse criterion_names verbatim in order')
@@ -182,9 +194,11 @@ async def post(self,endpoint,body,step):
             draining=True
             self.s.log('stream_draining',step=step,attempt=self.attempt,reason=str(exc))
         except ValueError as exc:invalid=str(exc)
-    if compact and done and accepted and len(accepted)==1 and not invalid and not draining:
+    if not dsl and compact and done and accepted and len(accepted)==1 and not invalid and not draining:
         self.s.log('observe_only',step=step)
-    if not accepted and not invalid and not draining:invalid='Expected executable JSON command.'
+    if not accepted and not invalid and not draining:
+        if not dsl:invalid='Expected executable JSON command.'
+        elif not parser.wait and parser.plan is None:invalid='Expected DSL input.'
     if invalid:
         self.s.protocol_error=invalid
         self.s.log('format_error',step=step,reason=invalid)

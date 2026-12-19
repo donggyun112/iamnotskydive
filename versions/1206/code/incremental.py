@@ -16,8 +16,15 @@ class Buffer:
         self.last=0
         self.plan=[]
         self.version=0
+    def needs_review(self):
+        return bool(getattr(self.s,'cycle_frame',0) or getattr(self.s,'mismatch_frame',0))
+
+    def stale_dsl(self,v):
+        return getattr(v,'parallel_dsl',False) and self.needs_review()
+
     def update(self,v,i,plan):
         s=self.s
+        if self.stale_dsl(v):return
         if i<=self.version or i<self.last or len(s.history)!=v.prior+v.count or s.stop or v.source<getattr(s,'mismatch_frame',0):
             s.log('plan_ignored',turn=i,proposed=plan)
             return
@@ -29,6 +36,9 @@ class Buffer:
             s.log('plan_delta',turn=i,keep=k,append=plan[k:])
     def submit(self,v,i,a):
         s=self.s
+        if self.stale_dsl(v):
+            s.log('obsolete',turn=i,frame=v.source,reason='json_review',action=a)
+            raise Replan('review current evidence before further input')
         if v.source<getattr(s,'mismatch_frame',0) and a['action'] in ('done','blocked'):
             s.log('obsolete',turn=i,frame=v.source,reason='effect_mismatch',action=a)
             raise Replan('review the latest evidence before terminating')

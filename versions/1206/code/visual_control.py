@@ -60,6 +60,7 @@ def check(s,act):
     if act['action']=='drag' and act.get('path_mode','fixed') not in ('fixed','track'):
         raise ValueError('Unsupported path mode')
     if matches_cycle(s.recent_targets,act,s.frames[-1]) and not act.get('purposeful_repeat',False):
+        s.cycle_frame=s.frames[-1].n
         request_detail(s,act,'Repeated input and screen state, possibly an alternating cycle. Input withheld. Inspect changes and current pointer location. Choose a different method unless the task explicitly needs repetition.')
 
 def add_detail(user,request):

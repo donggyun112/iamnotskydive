@@ -212,8 +212,9 @@ class Session:
             self.log('receipt',proposal_id=record.get('proposal_id'),step=record['step'],status=record['status'])
             if not ready.done():ready.set_result(time.monotonic())
             self.queue.task_done()
-    def observe_goal(self,turn,act,*,completed=False):
-        if self.decision or self.count:raise ValueError('observe must be first')
+    def observe_goal(self,turn,act,*,completed=False,after_inputs=False):
+        if self.decision or (self.count and not (after_inputs and self.compact_progress and self.criteria)):
+            raise ValueError('observe must be first')
         observation=dict(act)
         observation.pop('comparisons',None)
         observation.pop('gesture_review',None)
