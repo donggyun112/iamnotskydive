@@ -5,7 +5,9 @@ import argparse
 parser=argparse.ArgumentParser()
 parser.add_argument('game',choices=['pulse','sudoku','stable','move','vanish','delayed','square'])
 parser.add_argument('--signal',choices=list('ABCD'),default='C')
+parser.add_argument('--dsl',action='store_true',help='Run one inference at a time with short commands')
 args=parser.parse_args()
+os.environ['SINGLE_DSL']='1' if args.dsl else '0'
 g=args.game
 if not os.getenv('DOT_ENV') or not Path(os.environ['DOT_ENV']).is_file():
  parser.error('DOT_ENV 환경 변수에 LLM_API_KEY 파일 경로를 지정하세요.')

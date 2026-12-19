@@ -24,6 +24,7 @@ def fingerprint(obj):
 class Conversation:
     def __init__(self, folder, system, goal, asset):
         self.integrated=os.getenv('INTEGRATED')=='1'
+        self.dsl=os.getenv('SINGLE_DSL')=='1'
         self.direct=os.getenv('DIRECT_COMMANDS')=='1'
         self.current_only=os.getenv('CURRENT_VIEW')=='1'
         self.path = Path(folder) / 'conversation.json'

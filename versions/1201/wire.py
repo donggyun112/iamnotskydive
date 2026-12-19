@@ -73,9 +73,13 @@ async def post(self,endpoint,body,step):
     pending_completion=None
     accepted=[]
     compact=getattr(self.s,'compact_progress',False)
-    guard=SeparatorGuard() if compact else None
+    dsl=getattr(getattr(self,'chat',None),'dsl',False)
+    guard=SeparatorGuard() if compact and not dsl else None
     previous=None;repeats=0
-    if getattr(getattr(self,'chat',None),'integrated',False):
+    if dsl:
+        from short_commands import Commands
+        parser=Commands(self.s.goal)
+    elif getattr(getattr(self,'chat',None),'integrated',False):
         from integrated_stream import Stream
         parser=Stream(allow_empty=compact)
     else:parser=Decoder()
@@ -109,11 +113,14 @@ async def post(self,endpoint,body,step):
             provider=event.get('provider') or provider
             for choice in event.get('choices',[]):
                 delta=choice.get('delta',{}).get('content')
-                if not delta:continue
-                if not raw:self.s.log('first_delta',step=step,attempt=self.attempt)
-                if progress:progress.delta(time.monotonic(),len(delta))
-                raw+=delta
-                self.s.log('delta',step=step,attempt=self.attempt,size=len(delta),fragment=delta)
+                flush=dsl and choice.get('finish_reason')=='stop'
+                if not delta and not flush:continue
+                delta=delta or ''
+                if not raw and delta:self.s.log('first_delta',step=step,attempt=self.attempt)
+                if delta:
+                    if progress:progress.delta(time.monotonic(),len(delta))
+                    raw+=delta
+                    self.s.log('delta',step=step,attempt=self.attempt,size=len(delta),fragment=delta)
                 if guard and guard.feed(delta):
                     self.s.log('whitespace_recovery',step=step,attempt=self.attempt,
                                newlines=guard.lines,separators=guard.count,accepted=len(accepted))
@@ -121,7 +128,7 @@ async def post(self,endpoint,body,step):
                     return reply(),sent,time.monotonic()
                 if invalid or (draining and not compact):continue
                 try:
-                    for act in parser.feed(delta):
+                    for act in parser.feed(delta+'\n' if flush else delta):
                         if compact and act['action']!='observe':
                             repeats=repeats+1 if act==previous else 1
                             previous=act
@@ -143,7 +150,7 @@ async def post(self,endpoint,body,step):
                             self.s.observe_goal(step,act)
                             accepted.append(act if getattr(self.s,"decision_history",False) else self.s.decision.model_dump())
                             continue
-                        direct=getattr(getattr(self,'chat',None),'direct',False)
+                        direct=dsl or getattr(getattr(self,'chat',None),'direct',False)
                         if direct and act['action']=='done' and self.s.decision is None:
                             self.s.observe_goal(step,dict(action='observe',visible=act.get('visible'),criteria=act.get('criteria')))
                         if not direct and not getattr(self,'replaying',False) and self.s.decision is None:
@@ -182,9 +189,9 @@ async def post(self,endpoint,body,step):
             draining=True
             self.s.log('stream_draining',step=step,attempt=self.attempt,reason=str(exc))
         except ValueError as exc:invalid=str(exc)
-    if compact and done and accepted and len(accepted)==1 and not invalid and not draining:
+    if not dsl and compact and done and accepted and len(accepted)==1 and not invalid and not draining:
         self.s.log('observe_only',step=step)
-    if not accepted and not invalid and not draining:invalid='Expected executable JSON command.'
+    if not accepted and not invalid and not draining:invalid='Expected one DSL command' if dsl else 'Expected executable JSON command.'
     if invalid:
         self.s.protocol_error=invalid
         self.s.log('format_error',step=step,reason=invalid)

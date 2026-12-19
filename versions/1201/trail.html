@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<title>iamnotskydive · 실시간 화면</title>
+<style>
+body{margin:0;background:#17191e;color:white;font:14px system-ui;display:grid;place-items:center;height:100vh}
+main{position:relative}
+img{display:block;max-width:100vw;max-height:calc(100vh - 44px)}
+#cursor{position:absolute;transform:translate(-50%,-50%);width:10px;height:10px;border:2px solid white;border-radius:50%;background:#ed3463;box-shadow:0 0 3px #111;pointer-events:none}
+#cursor.down{outline:6px solid #ed346366}
+footer{height:36px;display:flex;align-items:center;gap:16px}
+</style>
+<main><img id="screenShot" alt="게임 화면"><span id="cursor" hidden></span></main>
+<footer><span id="state">실시간 · 보기 전용</span><button id="again" hidden>다시 보기</button></footer>
+<script>
+let recording, total, timer
+function update(t,pic,events){
+  if(pic) screenShot.src=pic
+  const e=events.at(-1)
+  if(!e)return
+  cursor.hidden=false
+  cursor.style.left=e.x/(screenShot.naturalWidth||1000)*100+'%'
+  cursor.style.top=e.y/(screenShot.naturalHeight||1000)*100+'%'
+  for(const event of events){
+    if(event.kind==='mousedown')cursor.classList.add('down')
+    if(event.kind==='mouseup')cursor.classList.remove('down')
+  }
+}
+function draw(t){
+  const frame=recording.frames.findLast(f=>f[0]<=t)
+  const event=recording.events.findLast(e=>e.t<=t)
+  update(t,frame?.[1],event?[event]:[])
+}
+function pause(){cancelAnimationFrame(timer)}
+function replay(data){
+  recording=data
+  total=data.total
+  again.hidden=false
+  again.onclick=()=>{
+    pause()
+    state.textContent='다시 보기'
+    const start=performance.now()
+    function tick(){
+      const t=performance.now()-start
+      draw(t)
+      if(t<total) timer=requestAnimationFrame(tick)
+      else state.textContent='종료'
+    }
+    tick()
+  }
+  again.click()
+}
+</script>

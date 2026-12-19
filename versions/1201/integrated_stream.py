@@ -209,6 +209,14 @@ def prepare(chat,user,state,*,observations=None):
     if enabled() and 'journal' in meta:
         meta={'goal':meta['goal'],'journal':meta['journal'],**meta}
     user['content'][0]['text']=encode(meta).decode()
+    if getattr(chat,'dsl',False):
+        if state.get('detail_request'):
+            from visual_control import add_detail
+            add_detail(user,state['detail_request'])
+        user['content'].append(dict(type='text',text='Use the current screenshot. Output only one DSL line, no JSON, plan or commentary.'))
+        return dict(model=MODEL,provider=dict(order=['DeepInfra'],allow_fallbacks=False),
+                    session_id=chat.data['session_id'],messages=prefix+[user],temperature=0.3,
+                    reasoning={'enabled':False},max_tokens=96)
     instruction='Use the latest screen to compare the intended effect with the visible result. State the active mode only if visible. Keep a continuous gesture together. If an outcome is uncertain, inspect it before issuing dependent actions.'
     if facts:
         from visual_geometry import regions,nearby_edges

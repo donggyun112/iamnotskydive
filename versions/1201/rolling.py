@@ -5,6 +5,7 @@ from inference_progress import Progress, victim
 async def run(s):
     s.stop=None
     buf=Buffer(s)
+    single=getattr(s.channel.chat,'dsl',False)
     active=set()
     progress={}
     replacing=None
@@ -35,6 +36,7 @@ async def run(s):
         body.update(stream=True,stream_options={'include_usage':True})
         obj,sent,received=await c.post('chat/completions',body,i)
         _,metrics=c.chat.finish(i,state,body,obj,sent,received)
+        if single:s.protocol_error=v.protocol_error
         s.log('context',**metrics)
         if hasattr(v,'future'):
             buf.update(v,i,v.future)
@@ -66,11 +68,16 @@ async def run(s):
                           age=round(now-old.sent,3))
                     replacing.cancel()
                     due=now
-            if len(active)<2 and time.monotonic()>=due and s.frames and s.frames[-1].n>last:
+            if single and not active and s.frames and s.history and s.history[-1]['action']['action']=='click':
+                # A snapshot taken during the click still shows the previous target.
+                if s.frames[-1].finished<len(s.history):
+                    await s.changed.wait()
+                    continue
+            if len(active)<(1 if single else 2) and time.monotonic()>=due and s.frames and s.frames[-1].n>last:
                 i+=1
                 f=s.frames[-1]
                 last=f.n
-                due=time.monotonic()+0.7
+                due=time.monotonic()+(0 if single else 0.7)
                 progress[i]=Progress(i)
                 active.add(aio.create_task(one(i,f),name=str(i)))
             await aio.sleep(.01)
