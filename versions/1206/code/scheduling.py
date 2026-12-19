@@ -1,4 +1,4 @@
-from mouse import xy
+from mouse import input_value, xy
 
 class Replan(ValueError):
     pass
@@ -24,6 +24,15 @@ def dependency(s, act):
         for row in reversed(pending):
             if pointer_key(row['action'], s.screen) == key:
                 return row['step'], 'same pointer input outstanding at capture'
+    if pending and op in ('key','type','scroll') and s.feedback.recovery:
+        for row in reversed(pending):
+            if row['action']['action']!=op or row['status'] not in ('queued','in flight','ACK'):continue
+            try:
+                same=input_value(row['action'])==input_value(act)
+            except (KeyError,TypeError,ValueError,OverflowError):
+                continue
+            if same:
+                return row['step'], 'same input outstanding at capture'
     held = s.held
     for row in s.history[s.finished:]:
         if row['status']=='superseded':continue

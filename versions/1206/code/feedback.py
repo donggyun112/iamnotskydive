@@ -1,6 +1,7 @@
 """Use captured pixels for target continuity and completed gesture evidence."""
 from collections import deque
 import base64
+import os
 import cv2 as cv
 import numpy as np
 from temporal import decode
@@ -78,6 +79,25 @@ def needs_review(result):
     return result['expected']=='along_path' and outside>max(12,count*.40)
 
 
+def review_reason(result):
+    if not result or result['expected'] not in ('along_path','beyond_path'):return
+    if result['change_confined_to_pointer_regions'] or not needs_review(result):return
+    if not result['changed_pixels']:return 'no_visible_change'
+    return 'path_distribution'
+
+
+def isolated(s,frame,step):
+    # Capture can overlap a later input even when finished was sampled before it.
+    return (frame.finished==step==s.finished and not frame.obs.get('running')
+            and (len(s.history)==step or s.history[step]['status']!='in flight'))
+
+
+def path_effect(result):
+    if (not result or result['off_path_pixels'] is None or result['changed_pixels']<8
+            or result['change_confined_to_pointer_regions']):return 'unknown'
+    return 'unknown' if needs_review(result) else 'verified'
+
+
 class Feedback:
     def __init__(self):
         self.start=None
@@ -85,6 +105,9 @@ class Feedback:
         self.last=None
         self.sources={}
         self.samples=deque()
+        self.recovery=os.getenv('EFFECT_RECOVERY')=='1'
+        self.pending_review=None
+        self.observed=0
 
     def begin(self,s,act):
         op=act['action']
@@ -108,6 +131,23 @@ class Feedback:
         self.start=None
 
     def observe(self,s,after):
+        if self.recovery and after.finished>self.observed:
+            for row in s.history[self.observed:after.finished]:
+                if row['status']=='ACK':row['observed_frame']=after.n
+            self.observed=after.finished
+        if self.pending_review:
+            before,points,record,reason=self.pending_review
+            self.pending_review=None
+            # A later input could explain the difference, so do not attribute it here.
+            if isolated(s,after,record['step']):
+                check=gesture_result(before,after,points,record)
+                record['path_effect']=path_effect(check)
+                if reason=='path_distribution' and review_reason(check)==reason and check['changed_pixels']>=8:
+                    record['path_effect']='contradicted'
+                    s.mismatch_frame=after.n
+                    s.log('effect_mismatch',step=record['step'],frame=after.n,reason=reason,
+                          expected=check['expected'],changed_pixels=check['changed_pixels'],
+                          off_path_pixels=check['off_path_pixels'])
         while self.samples and self.samples[0][3]<=after.at:
             before,points,record,_=self.samples.popleft()
             result=gesture_result(before,after,points,record)
@@ -118,3 +158,10 @@ class Feedback:
                     farther_from_local_color=result['farther_from_local_color'])
             self.last=result
             s.log('gesture_evidence',**result)
+            if self.recovery and record.get('status')=='ACK':
+                record['path_effect']='unknown'
+                if before.finished!=record['step']-1 or not isolated(s,after,record['step']):continue
+                record['path_effect']=path_effect(result)
+                reason=review_reason(result)
+                if reason and (not result['changed_pixels'] or result['changed_pixels']>=8):
+                    self.pending_review=(before,points,record,reason)

@@ -11,6 +11,11 @@ def key_name(value):
     if key is None:raise ValueError('unsupported key')
     return key.replace('ctrl+','Control+').replace('shift+','Shift+')
 
+def input_value(act):
+    if act['action']=='key':return key_name(act['value'])
+    if act['action']=='type':return str(act['value'])[:500]
+    return max(-800,min(800,int(act['dy'])))
+
 def xy(act,keys,screen):
     values=[]
     for key,size in zip(keys,screen,strict=True):
@@ -142,8 +147,8 @@ async def send(s,act,record,ready):
                     record['resolved_end']=list(actual)
                     s.feedback.points[-1]=actual
         finally:await release()
-    elif op=='scroll':await mouse.wheel(0,max(-800,min(800,int(act['dy']))))
+    elif op=='scroll':await mouse.wheel(0,input_value(act))
     elif op=='wait':await asyncio.sleep(min(3,max(.1,float(act.get('ms',500))/1000)))
-    elif op=='type':await page.keyboard.insert_text(str(act['value'])[:500])
-    elif op=='key':await page.keyboard.press(key_name(act['value']))
+    elif op=='type':await page.keyboard.insert_text(input_value(act))
+    elif op=='key':await page.keyboard.press(input_value(act))
     else:raise ValueError('unsupported input')

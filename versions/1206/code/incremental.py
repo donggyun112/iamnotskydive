@@ -4,7 +4,7 @@ from scheduling import Replan
 def record(log,r):
     event=r['event']
     if event not in ('observation','proposal_result','dispatch','receipt','gesture_evidence',
-                     'plan_delta','plan_ignored','format_error','obsolete','visual_effect'):return
+                     'plan_delta','plan_ignored','format_error','obsolete','visual_effect','effect_mismatch'):return
     row=deepcopy(r)
     if event=='proposal_result' and row['status']=='queued':
         row.pop('action')  # input_step links to the full action in execution_history
@@ -18,7 +18,7 @@ class Buffer:
         self.version=0
     def update(self,v,i,plan):
         s=self.s
-        if i<=self.version or i<self.last or len(s.history)!=v.prior+v.count or s.stop:
+        if i<=self.version or i<self.last or len(s.history)!=v.prior+v.count or s.stop or v.source<getattr(s,'mismatch_frame',0):
             s.log('plan_ignored',turn=i,proposed=plan)
             return
         k=0
@@ -29,6 +29,9 @@ class Buffer:
             s.log('plan_delta',turn=i,keep=k,append=plan[k:])
     def submit(self,v,i,a):
         s=self.s
+        if v.source<getattr(s,'mismatch_frame',0) and a['action'] in ('done','blocked'):
+            s.log('obsolete',turn=i,frame=v.source,reason='effect_mismatch',action=a)
+            raise Replan('review the latest evidence before terminating')
         if i<self.last or s.stop or len(s.history)!=v.prior+v.count:
             s.log('obsolete',turn=i,revision=v.prior,current=len(s.history),action=a)
             raise Replan('a newer proposal or execution has changed the plan')
