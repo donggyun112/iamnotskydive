@@ -1,0 +1,33 @@
+import os
+import runpy
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+
+class LaunchTest(unittest.TestCase):
+    def test_profiles(self):
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            launch = Path(shutil.copy(root / 'launch.py', tmp))
+            (launch.parent / 'apps').mkdir()
+            key = Path(tmp) / 'test.env'
+            key.touch()
+            for game, flag, dsl, cap in [
+                ('pulse', [], '1', '63'), ('square', [], '1', '45'),
+                ('paint', [], '0', '90'), ('sudoku', [], '0', '45'),
+                ('pulse', ['--json'], '0', '63'), ('paint', ['--dsl'], '1', '90'),
+            ]:
+                with self.subTest(game=game, flag=flag), patch.object(sys, 'argv', ['launch.py', game, *flag]), \
+                        patch.dict(os.environ, DOT_ENV=str(key)), patch('subprocess.run') as run:
+                    run.return_value.returncode = 0
+                    with self.assertRaises(SystemExit) as exit:
+                        runpy.run_path(str(launch))
+                    self.assertEqual(exit.exception.code, 0)
+                    env = run.call_args.kwargs['env']
+                    self.assertEqual((env['SINGLE_DSL'], env['CAP']), (dsl, cap))
+                    self.assertTrue((root / 'goals' / game).is_file())
+                    self.assertTrue((root / 'apps' / game / 'index.html').is_file())

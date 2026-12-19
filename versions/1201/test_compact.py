@@ -9,6 +9,14 @@ from scheduling import Replan
 from wire import post
 
 class CompactTests(unittest.IsolatedAsyncioTestCase):
+    def test_plan_limit_does_not_limit_commands(self):
+        from unittest.mock import patch
+        with patch.dict('os.environ',ROLLING_TRIAL='1'):
+            props=format_stream(compact=True)['json_schema']['schema']['properties']
+        self.assertEqual(props['observation']['properties']['future']['maxItems'],12)
+        ongoing=props['decision']['anyOf'][-1]['properties']
+        self.assertNotIn('maxItems',ongoing['commands'])
+
     def test_no_delay_and_empty_observation(self):
         schema=format_stream(compact=True,full=False)['json_schema']['schema']['properties']
         completed,blocked,ongoing=schema['decision']['anyOf']

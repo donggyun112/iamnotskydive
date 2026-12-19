@@ -25,7 +25,8 @@ def format_stream(review=None,compact=False,full=True,visual=False,targets=None)
         node['properties']['observation']['properties']['criteria']['minItems']=0
     if compact and os.getenv('ROLLING_TRIAL')=='1':
         observation=node['properties']['observation']
-        observation['properties']['future']=dict(type='array',items=dict(type='string'))
+        # Bound the rolling lookahead so repeated plans cannot starve the command stream.
+        observation['properties']['future']=dict(type='array',maxItems=12,items=dict(type='string'))
         observation['required'].append('future')
     cmd=node['properties'].pop('command')
     variants=[]
@@ -258,6 +259,11 @@ def prepare(chat,user,state,*,observations=None):
         instruction+=' Your previous completion conflicted with your own observation. Inspect the latest screen. Continue the unfinished work if possible. If an alternative goal condition has been satisfied explain it. If unable to proceed use blocked.'
     import prerequisite
     if prerequisite.enabled():instruction+=prerequisite.RULE
+    if facts and os.getenv('GAME')=='paint' and os.getenv('PAINT_ANCHORS')=='1':
+        from visual_geometry import diagonal_anchors
+        anchors=diagonal_anchors(image,state['history'])
+        if anchors:
+            instruction+=' Visible diagonal points [x,y]: '+encode(anchors).decode()+'. For objects on sloped edges, choose two points on the same diagonal as exact contacts. Use Line for the three exposed sides. Do not draw a rectangle across the slope. Verify both joins.'
     user['content'].append(dict(type='text',text=instruction))
     return dict(model=MODEL,provider=dict(order=['DeepInfra'],allow_fallbacks=False),
                 session_id=chat.data['session_id'],messages=prefix+[user],temperature=0.3,

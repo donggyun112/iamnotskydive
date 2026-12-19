@@ -2,7 +2,7 @@ import asyncio, json, tempfile, unittest, os
 from pathlib import Path
 from unittest.mock import patch
 import httpx
-from watch import async_playwright, run
+from watch import async_playwright, run, send
 from integrated_stream import decision_messages
 
 class HistoryTest(unittest.IsolatedAsyncioTestCase):
@@ -34,6 +34,11 @@ class HistoryTest(unittest.IsolatedAsyncioTestCase):
 
     async def run_stream(self,mode,steer=False):
         calls=[]
+        restarted=asyncio.Event()
+        async def send_separately(session,action,record,ready):
+            # Both clicks can fit in one frame. This test requires two distinct observations.
+            if record['step']==2:await restarted.wait()
+            await send(session,action,record,ready)
         def delta(fragment):
             return ('data: '+json.dumps(dict(choices=[dict(delta=dict(content=fragment))]))+'\n\n').encode()
         def observation(state):
@@ -67,6 +72,7 @@ class HistoryTest(unittest.IsolatedAsyncioTestCase):
             if not json.loads(req.content).get('stream'):
                 return httpx.Response(200,json=dict(choices=[dict(message=dict(content='observed'))]))
             calls.append(json.loads(req.content))
+            if len(calls)==2:restarted.set()
             await req.extensions['trace']('http11.send_request_body.complete',{})
             if len(calls)==1 or (steer and len(calls)==2):return httpx.Response(200,stream=Paused())
             data=dict(observation=observation('met'),decision=dict(status='completed'))
@@ -80,7 +86,8 @@ class HistoryTest(unittest.IsolatedAsyncioTestCase):
                 os.chdir(folder)
                 with patch.dict(os.environ,INTEGRATED='1',FACT_HISTORY='1' if mode in ('full','packed') else mode,FULL_HISTORY='1' if mode in ('full','packed') else '0',ALL_FRAMES='1' if mode=='packed' else '0',COMPACT_PROGRESS='1',DECISION_HISTORY='1',LOOKAHEAD='0',
                                 STEERING='result' if steer else '0',REACTIVE='0',SHOW='0',SHOW_TRAIL='0',UNIT_VIEW='1'),patch(
-                                'steering.api_key',return_value='fake'),patch('steering.httpx.AsyncClient',mock_client):
+                                'steering.api_key',return_value='fake'),patch('steering.httpx.AsyncClient',mock_client),patch(
+                                'watch.send',send_separately if steer else send):
                     async with async_playwright() as pw:
                         await asyncio.wait_for(run(pw,'delayed-fast-1',setup),15)
                 trace=list(map(json.loads,Path('delayed-fast-1/trace.jsonl').read_text().splitlines()))

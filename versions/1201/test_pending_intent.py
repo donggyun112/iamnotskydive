@@ -15,6 +15,20 @@ class PendingIntent(unittest.IsolatedAsyncioTestCase):
         await self.exercise(False)
 
     async def exercise(self,explicit):
+        async def setup(s):
+            # This test needs a hidden Undo target. The bundled board exposes Undo directly.
+            await s.p.evaluate("""() => {
+                const line=document.querySelector('header button')
+                const undo=document.querySelector('#undo')
+                const menu=document.createElement('button')
+                menu.textContent='Edit'
+                menu.style='position:fixed;left:100px;top:0;width:100px;height:36px'
+                line.style='position:fixed;left:0;top:145px'
+                undo.style='position:fixed;left:100px;top:36px;width:100px;background:#333;color:white'
+                undo.hidden=true
+                menu.onclick=()=>{undo.hidden=!undo.hidden}
+                document.body.append(menu)
+            }""")
         def click(x,y,name):return dict(action='click',x=x,y=y,intent=name)
         turn=0
         def dark(img):return int((img[196:205,285:316,0]<100).sum())
@@ -60,7 +74,7 @@ class PendingIntent(unittest.IsolatedAsyncioTestCase):
                         SHOW='0',SHOW_TRAIL='0',UNIT_VIEW='1',ALL_FRAMES='0'),patch(
                         'steering.api_key',return_value='fake'),patch('steering.httpx.AsyncClient',mock_client):
                     async with async_playwright() as pw:
-                        await asyncio.wait_for(run(pw,'paint-fast-1'),20)
+                        await asyncio.wait_for(run(pw,'paint-fast-1',setup),20)
                 trace=list(map(json.loads,Path('paint-fast-1/trace.jsonl').read_text().splitlines()))
                 assert any(r['event']=='end' and r['status']=='done' for r in trace),str([r for r in trace if r['event']!='frame'][-6:])
                 assert sum(r['event']=='intent_deferred' for r in trace)==1

@@ -49,7 +49,7 @@ class Ordering(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.s.stop)
 
     async def test_recorded_overflow(self):
-        raw=json.loads(Path('recorded.json').read_text())['assistant']['content']
+        raw=json.loads(Path(__file__).with_name('recorded.json').read_text())['assistant']['content']
         self.assertEqual(len(raw.splitlines()),8)
         accepted=[]
         for a in Decoder().feed(raw):

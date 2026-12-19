@@ -2,6 +2,23 @@
 import cv2 as cv
 import numpy as np
 
+def diagonal_anchors(image,history):
+    """Sample visible diagonals on the white drawing board, excluding rectangle interiors."""
+    h,w=image.shape[:2]
+    lines=[]
+    for row in history:
+        a=row['action']
+        if row['status']!='ACK' or a['action']!='drag':continue
+        x,y,u,v=(a[k] for k in ('x','y','toX','toY'))
+        if min(abs(u-x),abs(v-y))<80:continue
+        points=[]
+        for i in range(1,10):
+            px,py=round(x+(u-x)*i/10),round(y+(v-y)*i/10)
+            if image[min(h-1,round(py*h/1000)),min(w-1,round(px*w/1000))].max()<128:
+                points.append([px,py])
+        if len(points)>=8:lines.append(points)
+    return lines
+
 def regions(image):
     h,w=image.shape[:2]
     kernel=np.ones((3,3),np.uint8)

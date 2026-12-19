@@ -24,17 +24,29 @@ export DOT_ENV="$PWD/.env"
 python launch.py stable
 ```
 
-### 단일 추론 실험
+### 과제별 실행 방식
 
-기본 모드는 JSON 응답을 사용하고 요청을 최대 두 개까지 동시에 보낸다. `--dsl`을 붙이면 한 번에 한 요청만 보내고 응답마다 한 줄 명령을 받는다. 두 명령은 각각 유료 API로 한 판씩 실행한다.
+실행기가 과제 이름으로 기본 모드를 한 번 선택한다. 실행 중에는 모드를 바꾸지 않는다. `--dsl` 또는 `--json`으로 직접 선택할 수 있다.
+
+| 과제 | 기본 모드 | 실행 방식 |
+| --- | --- | --- |
+| pulse, square | DSL | 한 번에 요청 하나, 응답당 한 명령. 클릭이 끝난 뒤 캡처한 화면에서 다음 표적을 찾는다. |
+| paint, sudoku, delayed, stable, move, vanish | JSON | 최대 두 요청을 동시에 처리한다. 목표별 근거와 다음 계획을 유지하고 독립적인 입력을 한 응답에 묶는다. |
+
+JSON의 다음 계획 목록은 응답당 최대 12개다. 실행 이력과 전체 목표는 계속 전달한다. 기존 버전에서 기본값으로 실행한 pulse와 square를 재현하려면 `--json`을 명시한다.
 
 ```sh
 python launch.py pulse
-python launch.py pulse --dsl
+python launch.py pulse --json
+python launch.py paint
 ```
+
+그림판은 원본 ZIP에 빠져 있어 로컬 실험용으로 추가했다. 선, 사각형, 타원, 실행 취소를 제공한다. 주택 그리기 목표는 `goals/paint`에 있다. 제한 시간은 90초다. 실행 후 `end.jpg`에서 각 요소의 위치와 연결을 확인한다. 그림판에는 자동 채점 기능이 없다.
+
+실험용 `PAINT_ANCHORS=1 python launch.py paint`는 JSON 모드에서 실행이 확인된 드래그 경로를 현재 화면과 대조한다. 가로·세로 이동량이 각각 80 이상이고 중간 9개 지점 중 8개 이상이 어두우면 해당 선 위의 좌표를 모델에 알려 준다. 흰 바탕에 진한 선을 쓰는 이 그림판에 맞춘 방식이다. 중복 입력과 지연이 관찰돼 기본값은 꺼짐이다.
 
 DSL 모드는 `click 363,668`, `move 100,200`, `drag 100,200 300,400`, `key Enter`, `text 5`, `wait`, `done 화면에서 확인한 근거`를 지원한다. 줄바꿈이나 정상 종료 신호가 오면 명령을 검증한다. 화면 관찰과 입력 실행은 계속 독립적으로 진행한다. 클릭 후에는 입력 처리가 끝난 뒤 캡처를 시작한 화면으로 다음 추론을 요청한다. 앱의 처리 결과는 화면에서 다시 확인해야 한다. `done`은 모델의 완료 판단이므로 실제 점수는 `grade.jsonl`에서 확인한다.
 
-기존 게임은 stable, move, vanish, delayed, square 중 하나를 인자로 준다. 예를 들어 python launch.py delayed --signal C 로 시작한다. pulse는 60초 경기와 종료 처리 여유 3초를 두며 나머지는 45초다. 게임은 1000×1000 화면에서 실행하고 별도 창에 실시간으로 표시한다. 이 창은 보기 전용이며 창 크기를 바꿔도 게임 좌표는 유지된다. 창 없이 실행하려면 `HEADLESS=1`을 지정한다. runs 아래 출력 폴더에 process.log, 실행 하위 폴더에 screen.webm, end.jpg, grade.jsonl, trace.jsonl이 저장된다. 같은 게임을 다시 실행하면 새 폴더가 생긴다.
+기존 게임은 stable, move, vanish, delayed, square 중 하나를 인자로 준다. 예를 들어 python launch.py delayed --signal C 로 시작한다. pulse는 60초 경기와 종료 처리 여유 3초를 두며 paint는 90초, 그 외 과제는 45초다. 게임은 1000×1000 화면에서 실행하고 별도 창에 실시간으로 표시한다. 이 창은 보기 전용이며 창 크기를 바꿔도 게임 좌표는 유지된다. 창 없이 실행하려면 `HEADLESS=1`을 지정한다. runs 아래 출력 폴더에 process.log, 실행 하위 폴더에 screen.webm, end.jpg, grade.jsonl, trace.jsonl이 저장된다. 같은 게임을 다시 실행하면 새 폴더가 생긴다.
 
-첫 pulse와 sudoku 실행 후 python inspectgame.py 로 채점 기록을 확인할 수 있다. render.py와 save.py는 1202 당시 영상의 첫 클릭에 맞춘 보조 자료다. 재실행 영상은 screen.webm에서 확인한다. versions/1201 안의 과거 감사·실험용 파일은 이전 로그나 별도 앱이 필요할 수 있다. 그림판 앱, 과거 로그, API 키, 설치된 라이브러리와 브라우저는 제외했다.
+첫 pulse와 sudoku 실행 후 python inspectgame.py 로 채점 기록을 확인할 수 있다. render.py와 save.py는 1202 당시 영상의 첫 클릭에 맞춘 보조 자료다. 재실행 영상은 screen.webm에서 확인한다. versions/1201 안의 과거 감사·실험용 파일은 이전 로그나 별도 앱이 필요할 수 있다. 과거 로그, API 키, 설치된 라이브러리와 브라우저는 제외했다.
