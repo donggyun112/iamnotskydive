@@ -161,10 +161,12 @@ async def post(self,endpoint,body,step):
                             if move_only:raise Replan('observe again after overlapping movement')
                             if not accepted or accepted[-1]['action']=='release':
                                 move_only=await self.before_input(act['action'])
-                            if act['action'] in ('move','click','drag','path','down'):
+                            if act['action'] in ('move','click','drag','path','down','button_down'):
                                 act=dict(act,independent=True)
                             elif act['action'] not in ('up','inspect'):
                                 raise Replan('wait for observed input results before non-pointer actions')
+                        if dsl and parser.skydive and hasattr(self.s,'input_buffer'):
+                            await self.s.input_buffer.wait_for_capacity(step,act)
                         history=getattr(self.s,'history',()) if dsl and parser.skydive else ()
                         before=len(history)
                         self.s.accept(step,act)

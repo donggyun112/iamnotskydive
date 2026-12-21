@@ -1,3 +1,4 @@
+import os
 from copy import deepcopy
 from scheduling import Replan
 
@@ -35,6 +36,20 @@ class Buffer:
         return getattr(v,'parallel_dsl',False) and v.source<max(
             getattr(self.s,'cycle_frame',0),getattr(self.s,'mismatch_frame',0))
 
+    def newer_move(self,v,i,a):
+        s=self.s
+        if not (a['action']=='move' and getattr(s,'skydive_input',False)
+                and os.getenv('SKYDIVE_REQUEST_OVERLAP')=='1' and os.getenv('SKYDIVE_NEWER_MOVE')=='1'
+                and not v.count and v.boundary==v.prior and len(s.history)==v.prior+1
+                and not s.held and not s.held_keys and not self.stale_dsl(v)):
+            return False
+        row=s.history[-1]
+        if (row['action']['action']!='move' or row['status'] not in ('ACK','in flight','queued')
+                or row.get('continuation') or row.get('code')=='user_input'):
+            return False
+        previous=next((p for p in reversed(s.proposals.rows) if p.get('input_step')==row['step']),None)
+        return bool(previous and previous['turn']<i and previous['frame']<v.source)
+
     def update(self,v,i,plan):
         s=self.s
         if self.stale_dsl(v):return
@@ -47,16 +62,23 @@ class Buffer:
         if self.plan!=plan:
             self.plan=list(plan)
             s.log('plan_delta',turn=i,keep=k,append=plan[k:])
+    def full(self,i,a):
+        if self.owner!=i or self.pressed or a['action']=='release':return False
+        pending=self.s.history[self.s.finished:]
+        return sum(row['action']['action'] in ('click','up','drag','path','type','key','scroll','hold','button_down')
+                   and row['status']!='superseded' for row in pending)>=MAX_PENDING_GESTURES
+
+    async def wait_for_capacity(self,i,a):
+        # Pause reading this stream instead of dropping its remaining gesture lines.
+        while not self.s.stop and self.full(i,a):
+            await self.s.received.wait()
+
     def submit(self,v,i,a):
         s=self.s
         if self.owner is not None and self.owner!=i:
             raise Replan('another response is streaming an input sequence')
-        if self.owner==i and not self.pressed:
-            # Cut only between gestures when generation outruns delivery.
-            pending=s.history[s.finished:]
-            if a['action']!='release' and sum(row['action']['action'] in ('click','up','drag','path','type','key','scroll','hold','button_down')
-                   and row['status']!='superseded' for row in pending)>=MAX_PENDING_GESTURES:
-                raise Replan('observe queued gestures before extending this sequence')
+        if self.full(i,a):
+            raise Replan('observe queued gestures before extending this sequence')
         # A rejected repetition did not change the screen. Check alternative inputs normally.
         if a['action']!='release' and self.stale_dsl(v) and (a['action'] in ('done','blocked') or v.source<getattr(s,'mismatch_frame',0)):
             s.log('obsolete',turn=i,frame=v.source,reason='stale_dsl',action=a)
@@ -64,7 +86,8 @@ class Buffer:
         if v.source<getattr(s,'mismatch_frame',0) and a['action'] in ('done','blocked'):
             s.log('obsolete',turn=i,frame=v.source,reason='effect_mismatch',action=a)
             raise Replan('review the latest evidence before terminating')
-        if i<self.last or s.stop or len(s.history)!=v.prior+v.count:
+        changed=len(s.history)!=v.prior+v.count
+        if i<self.last or s.stop or (changed and not self.newer_move(v,i,a)):
             s.log('obsolete',turn=i,revision=v.prior,current=len(s.history),action=a)
             raise Replan('a newer proposal or execution has changed the plan')
         self.last=i
@@ -72,7 +95,18 @@ class Buffer:
             setattr(s,key,getattr(v,key))
         s.detail=v.detail
         s.protocol_error=None
+        if changed:
+            # Include the intervening move in dependency checks. Keep v.prior frozen
+            # so a following click or drag cannot inherit this exception.
+            s.prior=len(s.history)
+            a=dict(a,independent=True)
         s.accept(i,a)
+        if changed:
+            previous=s.history[v.prior]
+            if previous['status']!='ACK':
+                s.history[-1]['requires_previous_ack']=True
+            s.log('newer_move',turn=i,frame=v.source,previous_step=previous['step'],
+                  previous_status=previous['status'],step=len(s.history))
         if getattr(v,'parallel_dsl',False) and a['action'] not in ('done','blocked'):
             self.owner=i
             if a['action'] in ('down','up'):self.pressed=a['action']=='down'

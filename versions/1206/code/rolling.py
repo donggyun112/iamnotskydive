@@ -22,12 +22,16 @@ def previous_timing(samples,history,turn):
         summary.update(median=median(delays),min=min(delays),max=max(delays))
     return dict(commands=rows,capture_to_start_ms=summary,receipt_is='executor result only, not visual completion')
 
-async def result_frame(s,last,*,overlap=False):
+def ready_frame(s,last,overlap):
     # finished is sampled before capture. A receipt during capture needs another frame.
     required=len(s.history)-int(overlap)
-    while not s.frames or s.frames[-1].n<=last or s.frames[-1].finished<max(required,s.finished):
+    if s.frames and s.frames[-1].n>last and s.frames[-1].finished>=max(required,s.finished):
+        return s.frames[-1]
+
+async def result_frame(s,last,*,overlap=False):
+    while (frame:=ready_frame(s,last,overlap)) is None:
         await s.changed.wait()
-    return s.frames[-1]
+    return frame
 
 async def check_overlap(s,v,i,op=None):
     frame=await result_frame(s,v.source)
@@ -56,6 +60,47 @@ async def check_overlap(s,v,i,op=None):
         raise Replan('previous input failed or the screen changed during inference')
     s.log('overlap_ready',turn=i,frame=frame.n)
 
+async def overlapping_requests(s,one):
+    active=set()
+    step=last=revision=0
+    due=0
+    try:
+        while not s.stop:
+            delay=max(0,due-time.monotonic())
+            if active:
+                timeout=None if len(active)==2 or s.detail else delay
+                done,_=await aio.wait(active,timeout=timeout,return_when=aio.FIRST_COMPLETED)
+                if done:
+                    for task in done:
+                        active.remove(task)
+                        task.result()
+                    continue
+            elif delay:
+                await aio.sleep(delay)
+            if s.detail:
+                s.high_res_requested=True
+                await s.fresh(time.monotonic())
+            overlap=len(s.history)>revision and s.history[-1]['action']['action']!='wait_until'
+            if active:
+                # A running stream can still enqueue inputs. Recheck on each frame.
+                frame=ready_frame(s,last,overlap)
+                if frame is None:
+                    await aio.wait(active,timeout=.01)
+                    continue
+            else:
+                frame=await result_frame(s,last,overlap=overlap and not s.detail)
+            step+=1
+            last=frame.n
+            revision=len(s.history)
+            s.log('request_window',step=step,frame=last,active=sorted(int(t.get_name()) for t in active))
+            due=time.monotonic()+.7
+            active.add(aio.create_task(one(step,frame),name=str(step)))
+        return s.stop
+    finally:
+        for task in active:
+            if not task.done():task.cancel()
+        await aio.gather(*active,return_exceptions=True)
+
 async def run(s):
     s.stop=None
     buf=Buffer(s)
@@ -69,25 +114,29 @@ async def run(s):
         from task_notes import archive,database
         shared_db=database(s.out)
     else:shared_db=None
-    if not s.parallel_dsl and os.getenv('FREEFALL_INPUT')=='1':
+    if (not s.parallel_dsl or s.skydive_input) and os.getenv('FREEFALL_INPUT')=='1':
         from temporal import ActionWindow
         from freefall_input import add_action_frames
         s.action_window=ActionWindow()
-        if os.getenv('RECENT_INPUT_TIMING')=='1' and s.fact_history:
+        if not s.parallel_dsl and os.getenv('RECENT_INPUT_TIMING')=='1' and s.fact_history:
             s.timing_samples=deque(maxlen=5)
     task_result=None
+    latest_reply=0
     async def one(i,f):
-        nonlocal task_result
+        nonlocal task_result,latest_reply
         v=copy.copy(s)
         v.count=0
         def accept(turn,act):
             nonlocal task_result
             if s.skydive_input and act['action'] in ('memo','history'):
+                if s.stop or turn<buf.last or turn<latest_reply or task_result is not None:
+                    raise Replan('newer turn already accepted')
                 from task_notes import lookup
                 task_result=lookup(s.out,s.channel.chat,act)
                 return
             buf.submit(v,turn,act)
         v.accept=accept
+        if s.skydive_input:v.input_buffer=buf
         c=copy.copy(s.channel)
         c.s=v
         c.attempt=i
@@ -127,14 +176,30 @@ async def run(s):
             state['previous_input_timing']=previous_timing(s.timing_samples,state['history'],i)
         body=c.chat.prepare(i,state)
         if getattr(s,'action_window',None) is not None:
-            add_action_frames(body['messages'][-1],s.action_window.take(f),f,s.started)
+            window=s.action_window
+            start=window.start
+            frames=window.take(f)
+            if s.skydive_input and start is not None and f.finished<len(s.history):
+                # The request can use a capture taken before the input even started.
+                window.begin(max(start,f.at))
+            if frames:
+                add_action_frames(body['messages'][-1],frames,f,s.started,skydive=s.skydive_input)
+                s.log('action_frames',step=i,frames=sorted(x.n for x in frames),latest=f.n)
         (s.out/f'input-{i}.json').write_text(json.dumps(body['messages'][-1]['content'][0]['text'],ensure_ascii=False))
         body.update(stream=True,stream_options={'include_usage':True})
+        # Split only on the wire. Keep one stored turn per inference for replay.
+        outgoing=body
+        if s.skydive_input and os.getenv('SKYDIVE_SPLIT_OBSERVATIONS')=='1':
+            from freefall_input import split_observations
+            outgoing=dict(body,messages=split_observations(body['messages']))
+            s.log('split_observations',step=i,messages=len(outgoing['messages']),
+                  added=len(outgoing['messages'])-len(body['messages']))
         try:
-            obj,sent,received=await c.post('chat/completions',body,i)
+            obj,sent,received=await c.post('chat/completions',outgoing,i)
         finally:
             buf.finish(i)
-        if v.parallel_dsl:
+        if v.parallel_dsl and i>latest_reply:
+            latest_reply=i
             s.protocol_error=v.protocol_error
             s.plan_only=getattr(v,'plan_only',False)
         raw,metrics=c.chat.finish(i,state,body,obj,sent,received)
@@ -146,6 +211,8 @@ async def run(s):
             if i==buf.version:s.criteria=v.criteria
         s.reported_inputs=max(s.reported_inputs,v.boundary)
         if f.n>s.timeline.committed:s.timeline.commit(f.n)
+    if s.skydive_input and os.getenv('SKYDIVE_REQUEST_OVERLAP')=='1':
+        return await overlapping_requests(s,one)
     i=last=due=0
     overlap=False
     while not s.stop:

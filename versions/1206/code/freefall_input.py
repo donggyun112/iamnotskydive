@@ -6,16 +6,27 @@ import os
 def enabled():
     return os.getenv('FREEFALL_INPUT')=='1'
 
-def add_action_frames(user,frames,latest,started):
+def add_action_frames(user,frames,latest,started,*,skydive=False):
     parts=user['content']
     slots=3-sum(p['type']=='image_url' for p in parts)
     if slots<=0 or not frames:return
     context=[]
     for f in sorted(frames[:slots],key=lambda frame:frame.n):
         ms=round((f.at-started)*1000)
-        context.append(dict(type='text',text=f'Historical F{f.n} at {ms}ms, finished through #{f.finished}, running={f.obs.get("running")}.'))
-        context.append(dict(type='image_url',image_url=dict(url='data:image/jpeg;base64,'+f.pic)))
-    context.append(dict(type='text',text=f'Current F{latest.n} at {round((latest.at-started)*1000)}ms. Compare transient changes with what persisted. Use only the last full screen for targets.'))
+        pic=f.pic
+        if skydive:
+            label=f'Intermediate capture_ms={ms}'
+            if hasattr(f,'native_cursor'):
+                import base64
+                from watch import pointer_image
+                pic=base64.b64encode(pointer_image(base64.b64decode(pic),f.native_cursor)).decode()
+        else:
+            label=f'Historical F{f.n} at {ms}ms, finished through #{f.finished}, running={f.obs.get("running")}.'
+        context.append(dict(type='text',text=label))
+        context.append(dict(type='image_url',image_url=dict(url='data:image/jpeg;base64,'+pic)))
+    current=round((latest.at-started)*1000)
+    context.append(dict(type='text',text=f'Current capture_ms={current}' if skydive else
+        f'Current F{latest.n} at {current}ms. Compare transient changes with what persisted. Use only the last full screen for targets.'))
     parts[1:1]=context
 
 def input_action(action):
@@ -118,14 +129,70 @@ def text_turn(user,reply,*,dsl):
         parts=[dict(type='text',text=json.dumps(context,ensure_ascii=False,separators=(',',':')))]
     return [dict(role='user',content=parts),reply]
 
-def visual_history(turns):
+def split_observations(messages):
+    """Preserve content order and keep the final instruction with the latest image."""
+    result=[]
+    for msg in messages:
+        if msg['role']!='user':
+            result.append(msg)
+            continue
+        parts=msg['content']
+        images=[j for j,p in enumerate(parts) if p['type']=='image_url']
+        start=0
+        for j in images[:-1]:
+            result.append(dict(msg,content=parts[start:j+1]))
+            start=j+1
+        result.append(dict(msg,content=parts[start:]))
+    return result
+
+def accumulated_history(turns,current_user=None):
+    # Reserve the current observation separately. Charge intermediate images at
+    # the turn's screen size too (conservative on an enlarged inspect turn).
+    remaining=6_000_000
     history=[]
-    for turn in turns[:-1]:
-        history.extend(text_turn(turn['user'],turn['assistant'],dsl=True))
-    if turns:
-        last=turns[-1]
-        history.append(last['user'])
-        if last['assistant']['content']:history.append(last['assistant'])
+    def observation(parts):
+        meta=json.loads(parts[0]['text'])
+        meta.pop('capture_ms',None)
+        meta.pop('current_ms',None)
+        return meta,parts[1:]
+    newer=observation(current_user['content']) if current_user else None
+    for turn in reversed(turns):
+        user,reply=turn['user'],turn['assistant']
+        parts=user['content']
+        key=observation(parts)
+        # Collapse only adjacent idle observations. Keep action turns and frame labels.
+        if not reply['content'].strip() and key==newer:continue
+        newer=key
+        width,height=key[0]['latest']['screen']
+        kept=[]
+        for j in range(len(parts)-1,-1,-1):
+            part=parts[j]
+            if part['type']=='image_url':
+                remaining-=width*height
+                if remaining<0:continue
+            elif part.get('text','').startswith(('Intermediate capture_ms=','Current capture_ms=')):
+                if not kept or kept[-1]['type']!='image_url':continue
+            kept.append(part)
+        if reply['content']:history.append(reply)
+        history.append(dict(user,content=kept[::-1]))
+    return history[::-1]
+
+def visual_history(turns,current_user=None):
+    if os.getenv('SKYDIVE_ACCUMULATE_IMAGES')=='1':
+        return accumulated_history(turns,current_user)
+    history=[]
+    for i,turn in enumerate(turns):
+        user=turn['user']
+        parts=user['content']
+        # Interval images and their labels belong only to the original request.
+        if len(parts)>1 and parts[1].get('text','').startswith('Intermediate capture_ms='):
+            current=max(j for j,p in enumerate(parts) if p['type']=='image_url')
+            user=dict(user,content=parts[:1]+parts[current:])
+        if i<len(turns)-1:
+            history.extend(text_turn(user,turn['assistant'],dsl=True))
+        else:
+            history.append(user)
+            if turn['assistant']['content']:history.append(turn['assistant'])
     return history
 
 def build(chat,step,state):
@@ -136,7 +203,7 @@ def build(chat,step,state):
     assert [m['role'] for m in payload['messages']]==['system','user']
     history=[]
     if state.get('parallel_dsl') and os.getenv('INPUT_CONTRACT')=='skydive':
-        payload['messages'][1:1]=visual_history(chat.data['turns'][chat.data.get('visual_checkpoint',0):])
+        payload['messages'][1:1]=visual_history(chat.data['turns'][chat.data.get('visual_checkpoint',0):],user)
         return payload
     for turn in chat.data['turns'][chat.data.get('visual_checkpoint',0):]:
         if not turn.get('verify_goal'):

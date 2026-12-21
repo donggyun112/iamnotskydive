@@ -16,7 +16,9 @@ if g=='house1206' and args.mode=='dsl':
  parser.error('house1206은 --json, --jsonl 또는 --parallel-dsl을 지원합니다.')
 if g in ('jspaint','house1206') and not (root/'apps/jspaint/index.html').is_file():
  parser.error('먼저 README의 JS Paint 설치 단계를 실행하세요.')
-profile=args.mode or ('parallel-dsl' if g in ('bricks','pong') else 'dsl' if g in ('pulse','square') else 'json')
+profile=args.mode or ('parallel-dsl' if g in ('house1206','square','sudoku','bricks','pong') else 'dsl' if g=='pulse' else 'json')
+if profile=='parallel-dsl':
+ os.environ.setdefault('INPUT_CONTRACT','skydive')
 if os.getenv('INPUT_CONTRACT','legacy') not in ('legacy','skydive'):
  parser.error('INPUT_CONTRACT must be legacy or skydive')
 if os.getenv('INPUT_CONTRACT')=='skydive' and profile!='parallel-dsl':

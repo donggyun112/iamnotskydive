@@ -1,5 +1,5 @@
 import time
-"""Single-writer, per-run Qwen conversation. Browser and executor stay in parent."""
+"""Single-writer, per-run conversation. Browser and executor stay in parent."""
 import base64
 import hashlib
 import http.client
@@ -10,7 +10,10 @@ from uuid import uuid4
 
 from operate import api_key
 
-MODEL = 'qwen/qwen4-35b-a3b'
+if os.getenv('INPUT_CONTRACT')=='skydive':
+    MODEL, PROVIDER = 'openai/gpt-6.1-terra', 'OpenAI'
+else:
+    MODEL, PROVIDER = 'qwen/qwen4-35b-a3b', 'DeepInfra'
 
 
 def encode(obj):
@@ -129,7 +132,7 @@ class Conversation:
                 user['content'].append(dict(type='text',text=(
                     'Your previous observation contained no command. Return one JSON object containing '
                     'observation (the observe object) and command (your next action with all its arguments).')))
-        payload = dict(model=MODEL,provider={"order":["DeepInfra"],"allow_fallbacks":False},session_id=self.data['session_id'],temperature=0,
+        payload = dict(model=MODEL,provider={"order":[PROVIDER],"allow_fallbacks":False},session_id=self.data['session_id'],temperature=0,
                        reasoning={'enabled':False},max_tokens=768,messages=prefix+[user])
         if self.direct or os.getenv('TIMELINE_VIEW')=='1':
             # Retain execution order without demonstrating repeated assistant replies.

@@ -312,6 +312,9 @@ class Session:
             act,record,ready=await self.queue.get()
             try:
                 check_input(record)
+                if record.get('requires_previous_ack') and self.history[record['step']-2]['status']!='ACK':
+                    record['status']='superseded'
+                    self.log('superseded',step=record['step'],reason='previous_move_not_confirmed')
                 if (record.get('continuation') and act['action']!='up'
                         and self.history[record['step']-2]['status'] not in ('ACK','interrupted')
                         and act['action']!='release'):

@@ -39,5 +39,7 @@ def dependency(s, act):
         kind = row['action']['action']
         if kind in ('down','up','drag','path','click','button_down','release'):
             held = kind in ('down','button_down')
+    if held and op=='click' and getattr(s,'skydive_input',False):
+        return len(s.history), 'Button held. To end the drag, send release before moving to a new target or clicking.'
     if (op == 'up' and not held) or (op in ('down','click','drag','path') and held):
         return len(s.history), 'incompatible projected button state'
