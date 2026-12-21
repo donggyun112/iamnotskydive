@@ -7,8 +7,11 @@ Return one JSON object with observation then commands. For observation use actio
 Use 0..1000 whole-screen coordinates from top left. click(x,y), move(x,y), down, up, drag(x,y,toX,toY), key(value), type(value), scroll(dy), wait(ms). A drag physically moves along a straight segment. Its result depends on the active mode. Include expected_effect for each drag. Use along_path for a narrow trace, beyond_path for a two-dimensional region or outline extending away from the segment, and other for general manipulation. Choose a mode capable of producing that result. Do not assume that a drag changes modes. Keep coordinates within visible boundaries. Use done alone only if all outcomes are visible and met. If unable to continue, use blocked alone and explain in intent."""
 def compact_contract():
     if os.getenv('PARALLEL_DSL')=='1':
-        from parallel_dsl import CONTRACT as dsl_contract
-        return dsl_contract
+        from parallel_dsl import line_contract,JSONL_CONTRACT
+        contract=line_contract()
+        return JSONL_CONTRACT if os.getenv('COMMAND_JSONL')=='1' else contract
+    if os.getenv('INPUT_CONTRACT')=='skydive':
+        raise ValueError('Skydive input requires --parallel-dsl')
     base=CONTRACT.split('Use done alone')[0]
     base=base.replace('observation then commands','observation and decision in the order specified by the schema').replace(
         'In commands stream one or more command objects in execution order.',
@@ -214,16 +217,36 @@ def prepare(chat,user,state,*,observations=None):
         if intent:record['intended_only']=intent
     if enabled() and 'journal' in meta:
         meta={'goal':meta['goal'],'journal':meta['journal'],**meta}
+    skydive=state.get('parallel_dsl') and os.getenv('INPUT_CONTRACT')=='skydive'
+    if skydive:meta.pop('motion_cues',None)
+    if skydive or (enabled() and state.get('parallel_dsl')):
+        from freefall_input import dsl_input
+        meta=dsl_input(meta)
     user['content'][0]['text']=encode(meta).decode()
     if state.get('parallel_dsl'):
-        if state.get('detail_request'):
-            from visual_control import add_detail
-            add_detail(user,state['detail_request'])
-        instruction='Start with a DSL command. Each separate segment uses moveX,Y then drag then moveX,Y then release, one command per line. Keep endpoints inside the intended surface. Verify unfamiliar behavior before repeating.'
-        if state.get('unobserved_inputs'):
-            instruction+=' Earlier inputs are pending. Output wait alone until their effects are visible.'
+        jsonl=os.getenv('COMMAND_JSONL')=='1'
+        instruction=('JSONL only. One action object per line. For tracking send move alone. Include prediction on other physical inputs. For verified completion send done with evidence alone.' if jsonl else
+                     'DSL only. For real-time tracking output ONLY moveX,Y with actual numbers. Otherwise use expect CHANGE | UNCHANGED and a command (key NAME, click X,Y, drag X,Y X,Y EFFECT etc.) together. For verified completion output done EVIDENCE alone.')
+        if skydive:
+            from parallel_dsl import OUTPUT_RULE
+            instruction=OUTPUT_RULE+' Use current image pixels. Click with click alone at the cursor. Use done only with visible proof of full completion. Holds persist until release or interruption.'
+        if not skydive and state.get('motion_cues'):
+            instruction+=' motion_cues are approximate visible feature positions and velocities [dx,dy] per second, positive right/down. Match by position. Predict where the target will be when it reaches the control, allowing for direction changes.'
+            instruction+=' Output only the move when tracking.'
+        if state.get('previous_plan_only') or state.get('previous_format_error'):
+            instruction+=' Output only commands or an empty response.' if skydive else ' Skip plan. Send an actionable command or inspect alone. Never combine a status with expect.'
+        if state.get('previous_format_error'):
+            instruction+=' Last response stopped at a format error. Check already delivered inputs. Resume with valid '+('JSONL' if jsonl else 'DSL')+' only, no commentary.'
+        if not skydive and state.get('inputs_unfinished_at_capture'):
+            instruction+=' The final input is finishing. Plan ahead: send the next independent pointer command on a stable target now. It runs only after the pending step succeeds. Never repeat that step. Use wait alone only if its result determines the next action.'
         if state.get('detail_request'):
             instruction+=' Use the full screenshot for coordinates. Avoid repeating an unchanged selection. Act on the current selection if correct.'
+        if state.get('user_input'):
+            instruction+=' User input may have interrupted a command after partial execution. Check the newest screen, results and intent before retrying. Continue only unaffected work.'
+        elif state.get('withheld_inputs'):
+            instruction+=' withheld_inputs did not execute. Do not retry those targets or nearby variants. Choose a different method from the current screen. If unsure, inspect the affected area.'
+            if state['withheld_inputs'][-1]['count']>=2:
+                instruction+=' Stop the repeated sequence. Send one different action and check its effect next turn.'
         user['content'].append(dict(type='text',text=instruction))
         return dict(model=MODEL,provider=dict(order=['DeepInfra'],allow_fallbacks=False),
                     session_id=chat.data['session_id'],messages=prefix+[user],temperature=0.3,
@@ -249,7 +272,9 @@ def prepare(chat,user,state,*,observations=None):
         instruction+=' Use recent execution records and available feedback for measured changes. On a failed operation, check active mode and both endpoints. Change the cause before retrying. Preserve correct work. For precise alignment use shared endpoints and calculate intersections. Prefer simple direct controls over complex modes. Stream grouped independent inputs in one response.'
         now=state['executor_now']
         status='idle' if now['finished']==now['accepted'] else 'inputs outstanding'
-        instruction+=f" Executor at planning time: {status}. executor_now is authoritative for input delivery. Earlier frames describe the past. ACK is delivery only. Determine effects from the latest screen. Do not wait for an acknowledged input or issue extra inputs to finalize an already visible outcome."
+        instruction+=f" Executor at planning time: {status}. Judge effects at capture_ms (frame start), not planning time. ACK confirms delivery only. If receipt_ms is later than capture_ms or the input was unfinished at capture, this frame cannot confirm its outcome. For equal timestamps use inputs_unfinished_at_capture. Even after delivery, check visible effects before assuming success or failure."
+        if state.get('inputs_unfinished_at_capture'):
+            instruction+=f" Unresolved in this frame: {state['inputs_unfinished_at_capture']}. Do not retry these inputs or declare completion. Continue independent work only, otherwise send commands: [] for a newer frame."
     compact=state.get('compact_progress',False)
     full=not state.get('criterion_names') or bool(state.get('completion_review') or state.get('verify_latest'))
     if compact:

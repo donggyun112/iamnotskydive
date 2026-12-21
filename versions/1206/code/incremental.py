@@ -54,11 +54,11 @@ class Buffer:
         if self.owner==i and not self.pressed:
             # Cut only between gestures when generation outruns delivery.
             pending=s.history[s.finished:]
-            if sum(row['action']['action'] in ('click','up','drag','path','type','key','scroll')
+            if a['action']!='release' and sum(row['action']['action'] in ('click','up','drag','path','type','key','scroll','hold','button_down')
                    and row['status']!='superseded' for row in pending)>=MAX_PENDING_GESTURES:
                 raise Replan('observe queued gestures before extending this sequence')
         # A rejected repetition did not change the screen. Check alternative inputs normally.
-        if self.stale_dsl(v) and (a['action'] in ('done','blocked') or v.source<getattr(s,'mismatch_frame',0)):
+        if a['action']!='release' and self.stale_dsl(v) and (a['action'] in ('done','blocked') or v.source<getattr(s,'mismatch_frame',0)):
             s.log('obsolete',turn=i,frame=v.source,reason='stale_dsl',action=a)
             raise Replan('review current evidence before further input')
         if v.source<getattr(s,'mismatch_frame',0) and a['action'] in ('done','blocked'):

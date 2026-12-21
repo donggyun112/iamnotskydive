@@ -52,6 +52,53 @@ def panel(pixels,box):
     tile[b:b+size[1],a:a+size[0]]=cv.resize(src,size,interpolation=cv.INTER_AREA if scale<1 else cv.INTER_NEAREST)
     return tile
 
+class ActionWindow:
+    """Sample changes from the first enqueue until the next inference snapshot."""
+    def __init__(self):
+        self.start=None
+        self.last=None
+        self.history=[]
+
+    def begin(self,at):
+        if self.start is None:self.start=at
+
+    @staticmethod
+    def priority(frame):
+        # Effects compare the input's target before delivery and on its first
+        # post-receipt frame. A visible change is evidence, not proof of success.
+        recent=getattr(frame,'effects',{}).get('recent',[])
+        if recent:
+            effect=recent[-1]
+            if (effect['step']==frame.finished and effect['after']==frame.n
+                    and effect['local_changed_pixels']>=12):
+                if effect['op']=='click':return 2,frame.n
+                if effect['op'] in ('drag','path'):return 1,frame.n
+        return 0,frame.delta.get('peak',frame.delta['pixels'])
+
+    def observe(self,frame):
+        if self.start is None or frame.at<self.start:return
+        delta=frame.delta
+        if delta.get('pointer_motion') or delta['pixels']<12:return
+        # Only a subsequent change makes the prior scene historical. The current
+        # scene is always sent separately, even if it sat still for many frames.
+        prior=self.last
+        self.last=frame
+        if prior is None:return
+        pool=[prior]+[f for f in self.history if f.pic!=prior.pic]
+        pool=[f for f in pool if f.pic!=frame.pic]
+        pool.sort(key=self.priority,reverse=True)
+        if pool:
+            best=pool.pop(0)
+            pool.sort(key=lambda f:f.finished!=best.finished,reverse=True)
+            self.history=[best]+pool[:1]
+        else:self.history=[]
+
+    def take(self,latest):
+        result=[f for f in self.history if f.n<latest.n and f.pic!=latest.pic]
+        self.start=self.last=None
+        self.history=[]
+        return result
+
 class Timeline:
     def __init__(self,out):
         self.root=out/'video-deltas'

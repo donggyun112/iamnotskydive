@@ -8,10 +8,11 @@ from scheduling import dependency, Replan
 import asyncio as aio, base64, json, sys, time, re
 from pathlib import Path
 from collections import deque
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, Error as PlaywrightError
 from operate import ORIGIN
 from steering import Channel
-from mouse import send
+from mouse import (send, conflicts, check_input, InterruptedInput, release_holds,
+                   hold_name, BUTTONS, MODIFIERS)
 import os
 import httpx
 from types import SimpleNamespace
@@ -24,10 +25,33 @@ SYS+=FAST_CONTRACT if os.getenv('DIRECT_COMMANDS')=='1' else CONTRACT
 
 def compact(obs):return obs
 
+def pointer_image(jpg,point):
+    """Draw only on the model copy. Keep native pixels for change detection."""
+    import cv2 as cv
+    import numpy as np
+    from temporal import decode
+    image=decode(jpg)
+    tip=np.array(point,dtype=np.int32)
+    arrow=tip+np.array([(0,0),(0,16),(4,12),(8,19),(11,17),(7,10),(13,10)],np.int32)
+    cv.polylines(image,[arrow],True,(255,255,255),3,cv.LINE_AA)
+    cv.fillPoly(image,[arrow],(0,0,0),cv.LINE_AA)
+    return cv.imencode('.jpg',image,[cv.IMWRITE_JPEG_QUALITY,95])[1].tobytes()
+
 if os.getenv('INTEGRATED')=='1':
     from integrated_stream import CONTRACT as SYS
 
 class Session:
+    action_window=None
+    timing_samples=None
+    @property
+    def held(self):
+        return bool(self.held_buttons)
+
+    @held.setter
+    def held(self,pressed):
+        # The legacy executor owns only the left button.
+        if pressed:self.held_buttons.add('left')
+        else:self.held_buttons.discard('left')
     def __init__(self,page,out,goal,asset):
         self.p,self.out,self.goal,self.asset=page,out,goal,asset
         self.journal=[]
@@ -57,6 +81,8 @@ class Session:
         self.visual_control=self.compact_progress and os.getenv('VISUAL_CONTROL','1')=='1'
         self.recent_targets=deque(maxlen=12)
         self.detail=None
+        self.high_res_requested=False
+        self.capture_session=None
         self.completion_review=None
         self.pending_intent=self.intent_source=None
         self.criteria=[]
@@ -67,14 +93,29 @@ class Session:
         self.reported_inputs=0
         self.proposals=Proposals()
         self.history=[];self.queue=aio.Queue();self.changed=aio.Event()
-        self.saved=aio.Event();self.files=[];self.downloads=0;self.cursor=(640,425);self.screen=(1280,850);self.held=False
+        self.saved=aio.Event();self.files=[];self.downloads=0;self.cursor=(640,425);self.screen=(1280,850)
+        self.held_buttons=set()
+        self.held_keys={}
+        self.release_lock=aio.Lock()
+        self.user_inputs={}
     compact=staticmethod(compact)
     def snapshot(self,step,state,frame):
+        if getattr(self,'skydive_input',False):
+            self.image_size=tuple(int(v*1.5) for v in self.screen) if getattr(frame,'full_jpg',None) else self.screen
+            latest=state['latest']
+            cursor=getattr(frame,'native_cursor',None)
+            if cursor is None:cursor=[v*d/1000 for v,d in zip(latest['cursor'],self.screen)]
+            state['latest']=dict(latest,screen=self.image_size,cursor=[
+                min(size-1,round(v*size/native)) for v,size,native in zip(cursor,self.image_size,self.screen)])
+        notices=[self.input_notice(scope) for scope,(_,since) in self.user_inputs.items() if since is not None]
+        if notices:state['user_input']=notices
         if self.fact_history:
             state['fact_history']=True
             if self.decision_history and os.getenv('FULL_HISTORY','1')=='1':state['full_history']=True
             state['executor_now']=self.input_snapshot()
             state['capture_ms']=round((frame.at-self.started)*1000)
+            if getattr(self,'parallel_dsl',False):
+                state['current_ms']=round((time.monotonic()-self.started)*1000)
         if state.get('full_history'):self.proposals.snapshot(state)
         if self.decision_history:state['decision_history']=True
         if self.compact_progress:state["compact_progress"]=True
@@ -115,10 +156,16 @@ class Session:
         if path.exists():
             path.rename(self.out/f'interrupted-{step}-{getattr(getattr(self,"channel",None),"attempt",0)}.json')
         path.write_text(json.dumps(state,ensure_ascii=False))
-        (self.out/f'frame-{frame.n}.jpg').write_bytes(base64.b64decode(frame.pic))
+        jpg=getattr(frame,'full_jpg',None) or base64.b64decode(frame.pic)
+        if getattr(self,'skydive_input',False) and hasattr(frame,'native_cursor'):
+            jpg=pointer_image(jpg,state['latest']['cursor'])
+        (self.out/f'frame-{frame.n}.jpg').write_bytes(jpg)
 
     def log(self,event,**data):
         record=dict(t=round(1000*(time.monotonic()-self.started)),event=event,**data)
+        if event=='ready' and self.timing_samples is not None and data['action']['action'] not in ('done','blocked'):
+            self.timing_samples.append(dict(turn=data['turn'],step=data['step'],
+                capture_ms=round(1000*(self.source_view.at-self.started)),ready_ms=record['t']))
         if os.getenv("ROLLING_TRIAL")=="1":
             from incremental import record as append_event
             append_event(self.journal,record)
@@ -134,8 +181,63 @@ class Session:
         if self.finished<len(self.history):
             row=self.history[self.finished]
             if row['status']=='in flight':active=row['step']
-        return dict(cursor=[round(v*1000/size) for v,size in zip(self.cursor,self.screen)],
-                    left_down=self.held,running=active,finished=self.finished,accepted=len(self.history))
+        snapshot=dict(cursor=[round(v*1000/size) for v,size in zip(self.cursor,self.screen)],
+                      left_down='left' in self.held_buttons,running=active,finished=self.finished,accepted=len(self.history))
+        if getattr(self,'skydive_input',False):
+            snapshot.update(held_buttons=sorted(self.held_buttons),held_keys=list(self.held_keys),
+                            held_modifiers=[k for k in self.held_keys if k in MODIFIERS])
+        return snapshot
+
+    def input_notice(self,scope):
+        at,since=self.user_inputs[scope]
+        latest=round((at-self.started)*1000)
+        return f'NACK user-input scope={scope} since={since if since is not None else latest} latest={latest}'
+
+    def clear_user_input(self,scope):
+        # Stop displaying the notice. An already issued response still uses its old frame.
+        if scope in self.user_inputs:
+            self.user_inputs[scope]=(self.user_inputs[scope][0],None)
+
+    async def user_input(self,scope):
+        """Inject a trusted notification on this session's event loop, never from page content."""
+        if scope not in ('pointer','keyboard','all'):raise ValueError('unknown user input scope')
+        at=time.monotonic()
+        ms=round((at-self.started)*1000)
+        _,since=self.user_inputs.get(scope,(None,None))
+        if since is None:since=ms
+        self.user_inputs[scope]=(at,since)
+        notice=self.input_notice(scope)
+        affected=[]
+        for row in self.history[self.finished:]:
+            active=row['status']=='in flight'
+            if not active and row['status']!='queued':continue
+            if row.get('code')=='user_input':continue
+            act=row['action']
+            pressed=act.get('button','left') in self.held_buttons
+            if conflicts(scope,act,active and pressed):
+                row.update(code='user_input',scope=scope,nack=notice)
+                affected.append(row['step'])
+        self.log('user_input',scope=scope,since=since,latest=ms,affected=affected)
+        if scope!='pointer':
+            # Let the active sender finish its own button-up before releasing holds.
+            self.feedback.start=None
+            if not any(r['status']=='in flight' and r['action']['action'] in
+                       ('click','drag','path','button_down','up','release') for r in self.history[self.finished:]):
+                await release_holds(self)
+
+    async def capture_detail(self):
+        from temporal import decode
+        if self.capture_session is None:
+            self.capture_session=await self.p.context.new_cdp_session(self.p)
+        send=self.capture_session.send
+        view=(await send('Page.getLayoutMetrics'))['cssVisualViewport']
+        w,h=self.screen
+        clip=dict(x=view['pageX'],y=view['pageY'],width=w,height=h,scale=1.5)
+        data=await send('Page.captureScreenshot',dict(format='jpeg',quality=95,clip=clip,captureBeyondViewport=False))
+        full=base64.b64decode(data['data'])
+        image=decode(full)
+        if image is None or image.shape[:2]!=(h*1.5,w*1.5):raise ValueError('unexpected detail dimensions')
+        return full
 
     async def observe(self):
         n=getattr(self,'resume_frame',0)
@@ -143,8 +245,19 @@ class Session:
             at=time.monotonic()
             finished=self.finished
             inputs=self.input_snapshot()
+            native_cursor=self.cursor
             check=dict(screen=self.screen,**inputs)
+            full=None
+            detail=self.high_res_requested and finished==len(self.history)
+            # Compare only native captures. Resampling a detail image creates false changes.
             jpg=await self.p.screenshot(type='jpeg',quality=78,timeout=4000)
+            if detail:
+                self.high_res_requested=False
+                try:
+                    full=await aio.wait_for(self.capture_detail(),4)
+                    self.log('detail_capture',frame=n+1,ms=round(1000*(time.monotonic()-at)))
+                except (PlaywrightError,TimeoutError,ValueError) as exc:
+                    self.log('detail_fallback',frame=n+1,reason=str(exc))
             if self.integrated:check['after_capture']=self.input_snapshot()
             n+=1
             item=await aio.to_thread(self.timeline.append,n,round(1000*(at-self.started)),jpg,inputs,check.get("after_capture") if os.getenv("MOTION_FILTER")=="1" else None)
@@ -152,11 +265,14 @@ class Session:
                 self.relay.push(n,item[0]['ms'],jpg,inputs,check.get('after_capture'))
             delta=self.timeline.publish(item)
             frame=SimpleNamespace(n=n,delta=delta,finished=finished,at=at,obs=check,pic=base64.b64encode(jpg).decode())
+            frame.native_cursor=native_cursor
+            if full is not None:frame.full_jpg=full
             previous=len(self.effects.changes)
             self.effects.update(frame,self.history)
             if os.getenv("ROLLING_TRIAL")=="1":
                 for change in self.effects.changes[previous:]:self.log('visual_effect',**change)
             self.frames.append(frame)
+            if self.action_window is not None:self.action_window.observe(frame)
             if self.reactive:self.feedback.observe(self,frame)
             if self.approach:self.approach.check()
             self.log('frame',n=n,pixels=delta['pixels'])
@@ -195,17 +311,31 @@ class Session:
         while True:
             act,record,ready=await self.queue.get()
             try:
+                check_input(record)
                 if (record.get('continuation') and act['action']!='up'
-                        and self.history[record['step']-2]['status']!='ACK'):
+                        and self.history[record['step']-2]['status'] not in ('ACK','interrupted')
+                        and act['action']!='release'):
                     record['status']='superseded'
                     self.log('superseded',step=record['step'])
                 if record['status']!='superseded':
                     if self.frames:self.effects.begin(record['step'],self.frames[-1])
                     if self.reactive and self.frames:self.feedback.begin(self,act)
                     await send(self,act,record,ready)
+                    check_input(record)
                     if record['status']!='superseded':
                         record['status']='wait ended' if act['action']=='wait' else 'ACK'
                         if self.reactive:self.feedback.delivered(record,time.monotonic())
+            except InterruptedInput:
+                record['status']='interrupted'
+                self.effects.pending.pop(record['step'],None)
+                if act['action'] in ('down','drag','path'):self.feedback.start=None
+                # Keep the first NACK, but honor wider interruptions during dispatch.
+                # ready contains the unrounded start time only for started commands.
+                if record['scope']!='pointer' or (ready.done() and any(
+                        scope in ('keyboard','all') and at>=ready.result()
+                        for scope,(at,_) in self.user_inputs.items())):
+                    try:await release_holds(self)
+                    except Exception as exc:record['release_error']=str(exc)[:90]
             except Exception as e:
                 record['status']='unconfirmed '+str(e).splitlines()[0][:90]
             self.feedback.sources.pop(record['step'],None)
@@ -260,12 +390,35 @@ class Session:
         if self.stop:raise ValueError('command after termination')
         n=len(self.history)+1
         op=act['action']
+        if op=='click' and 'x' not in act and getattr(self,'skydive_input',False):
+            # A streamed move may still be queued. Never move again to perform the click.
+            pos=self.cursor
+            for row in reversed(self.history[self.finished:]):
+                if row['action']['action']=='move' and row['status'] in ('queued','in flight'):
+                    from mouse import xy
+                    pos=xy(row['action'],('x','y'),self.screen)
+                    break
+            x,y=(v*1000/d for v,d in zip(pos,self.screen))
+            act=dict(act,x=x,y=y,at_cursor=True)
+        if op in ('hold','button_down','release','sleep','wait_until'):
+            if not getattr(self,'skydive_input',False):raise ValueError('requires Skydive input mode')
+            if op=='wait_until' and (type(act.get('deadline_ms')) not in (int,float)
+                                     or not 0<=act['deadline_ms']<=1e15):
+                raise ValueError('invalid wait deadline')
+            if op=='hold':hold_name(act.get('value'))
+            if op=='button_down' and act.get('button') not in BUTTONS:raise ValueError('unsupported button')
+            if op=='sleep' and (type(act.get('ms')) not in (int,float) or not 0<=act['ms']<=10000):
+                raise ValueError('invalid sleep')
+        for scope,(at,_) in self.user_inputs.items():
+            if conflicts(scope,act) and (self.source_view.at<=at or any(
+                    r.get('scope')==scope for r in self.history[self.boundary:])):
+                raise Replan(self.input_notice(scope)+'; check a new screen and intent before retrying')
         if self.compact_progress:
             if op=='wait':raise Replan('observe a new frame without queuing a delay')
             if op=='done' and (not self.decision or not self.decision.complete):
                 self.completion_review=dict(reason='Recheck all criteria against the newest screenshot.')
                 raise Replan('done needs all current criteria met')
-        if self.pending_intent:
+        if self.pending_intent and op!='release':
             item=self.pending_intent
             if (self.intent_source is not item or self.source<=item['after_frame']
                     or self.boundary<item['after_step']):
@@ -286,12 +439,13 @@ class Session:
         if op=='path':
             from pointer_path import waypoints
             waypoints(act,self.screen)
-        if op not in ('click','drag','path','move','up','down','type','key','scroll','wait','done','blocked'):raise ValueError('bad action')
+        if op not in ('click','drag','path','move','up','down','type','key','scroll','wait','done','blocked',
+                      'hold','button_down','release','sleep','wait_until'):raise ValueError('bad action')
         if op=='done' and (not self.decision or not self.decision.complete):
             self.log('inconsistent_done',turn=turn)
             if not self.reactive or not self.decision:
                 raise Replan('done requires all goal criteria met')
-        if self.reactive and self.timeline.last_major>self.source and self.invalid_through>self.prior:
+        if op!='release' and self.reactive and self.timeline.last_major>self.source and self.invalid_through>self.prior:
             self.log('stale_proposal',turn=turn,op=op,frame=self.timeline.last_major)
             raise Replan('newer screen needs a fresh decision')
         import prerequisite
@@ -320,7 +474,7 @@ class Session:
             check(self,act)
         if op not in ('wait','done','blocked'):
             self.completion_review=None
-        if self.pending_intent and op!='wait':
+        if self.pending_intent and op not in ('wait','release'):
             self.log('intent_replanned',turn=turn,frame=self.source,op=op,**self.pending_intent)
             self.pending_intent=None
         self.count+=1
@@ -334,6 +488,7 @@ class Session:
         self.enqueue(act)
 
     def enqueue(self,act):
+        if self.action_window is not None:self.action_window.begin(time.monotonic())
         n=len(self.history)+1
         op=act['action']
         record=dict(step=n,action=act,status='queued',proposal_id=f'P{len(self.proposals.rows)+1}')
@@ -341,7 +496,7 @@ class Session:
         if (self.reactive and op=='click') or (op=='drag' and act.get('path_mode')=='track'):
             record['source_frame']=self.source
             self.feedback.sources[n]=getattr(self,'source_view',None) or self.frames[-1]
-        if op!='wait':self.input_count+=1
+        if op not in ('wait','wait_until'):self.input_count+=1
         self.history.append(record)
         if op=='wait':
             self.wait_for=max(self.wait_for,n)
@@ -457,6 +612,9 @@ async def run(pw,name,setup=None):
     if os.getenv('SHOW_TRAIL',os.getenv('SHOW'))=='1':
         import trail
         display,viewer=await open_viewer(pw)
+        if os.getenv('INPUT_CONTRACT')=='skydive' and os.getenv('SKYDIVE_VIEWER_INPUT')=='1':
+            from isolated_browser import connect_input
+            await connect_input(viewer,s)
         s.log('isolated_viewer',separate_browser=display is not b)
     from operator_prompt import compose
     system,version=compose(SYS)
@@ -516,9 +674,8 @@ async def run(pw,name,setup=None):
         if reader_task:workers.append(reader_task)
         for w in workers:w.cancel()
         await aio.gather(*workers,return_exceptions=True)
-        if s.held:
-            await p.mouse.up()
-            s.trace_pointer('mouseup')
+        if s.held or s.held_keys:
+            await release_holds(s)
         (out/'pointer.json').write_text(json.dumps(s.pointer_track))
         (out/'audit.json').write_text(json.dumps(await p.evaluate('window.__audit')))
         (out/'pointer-evidence.json').write_text(json.dumps(await p.evaluate('window.__pointerEvidence')))

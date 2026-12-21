@@ -6,6 +6,29 @@ from feedback import pixels
 from mouse import xy
 from scheduling import Replan
 
+def _moving_points(frames,frame):
+    prev=next((f for f in reversed(frames) if frame.at-f.at>=.12),None)
+    if prev is None or frame.at-prev.at>.25:return
+    before,now=[cv.cvtColor(pixels(f),cv.COLOR_BGR2GRAY) for f in (prev,frame)]
+    if before.shape!=now.shape:return
+    mask=cv.threshold(cv.absdiff(before,now),36,255,cv.THRESH_BINARY)[1]
+    points=cv.goodFeaturesToTrack(now,16,.05,36,mask=mask)
+    if points is None:return
+    old,ok,err=cv.calcOpticalFlowPyrLK(now,before,points,None)
+    back,valid,_=cv.calcOpticalFlowPyrLK(before,now,old,None)
+    scale=1000/np.array(now.shape[::-1])
+    for i,p in enumerate(points[:,0]):
+        if not ok[i,0] or not valid[i,0] or err[i,0]>16 or math.dist(p,back[i,0])>2:continue
+        delta=(p-old[i,0])*scale
+        if np.linalg.norm(delta)<4:continue
+        yield np.rint(p*scale).astype(int).tolist(),delta,frame.at-prev.at
+
+def motion_cues(frames,frame):
+    """Legacy model input only."""
+    from itertools import islice
+    return [dict(xy=pos,velocity=np.rint(delta/dt).astype(int).tolist())
+            for pos,delta,dt in islice(_moving_points(frames,frame),6)]
+
 class Tracker:
     def __init__(self,img,point):
         x,y=point
@@ -27,6 +50,27 @@ class Tracker:
         self.point=candidate
         return candidate
 
+
+def continuity_loss(frames,source):
+    """Image-only overlap experiment. A missing initial anchor is inconclusive."""
+    later=[f for f in frames if f.n>source.n]
+    if any(f.delta.get('pixels',0)>.20*math.prod(source.obs['screen']) for f in later):
+        return 'scene_change'
+    anchor=next(_moving_points(frames,source),None)
+    if anchor is None:return None
+    img=pixels(source)
+    x,y=anchor[0]
+    try:
+        tracker=Tracker(img,(round(x*img.shape[1]/1000),round(y*img.shape[0]/1000)))
+    except ValueError:
+        return None
+    last=source
+    for f in later:
+        if f is not later[-1] and f.at-last.at<.12:continue
+        try:tracker.locate(pixels(f))
+        except ValueError:return 'anchor_lost'
+        last=f
+    return None
 
 def sample(frame):
     return cv.resize(pixels(frame),(320,240),interpolation=cv.INTER_AREA)
@@ -54,6 +98,11 @@ def request_detail(s,act,reason):
 
 def check(s,act):
     if act['action']=='inspect':
+        if getattr(s,'parallel_dsl',False):
+            if 'x' in act or 'y' in act:xy(act,('x','y'),s.screen)
+            s.detail=dict(reason='Requested closer view of the full screen.')
+            s.log('detail_requested',frame=s.frames[-1].n,**s.detail)
+            raise Replan(s.detail['reason'])
         xy(act,('x','y'),s.screen)
         request_detail(s,act,'Requested closer view. Use it to choose a precise target.')
     if act['action'] not in ('click','drag','path'):return

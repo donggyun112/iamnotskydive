@@ -68,6 +68,7 @@ async def brake(s,approach,mouse,trace):
     window=getattr(s,'redirect_window',2.)
     s.log('brake_start',step=approach.record['step'],cursor=start,window=window)
     while not approach.replaced() and not s.held:
+        if approach.record.get('code')=='user_input':break
         elapsed=time.monotonic()-began
         if elapsed>=window:break
         point=coast_point(start,approach.dest,elapsed,window)

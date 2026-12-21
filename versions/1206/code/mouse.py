@@ -5,6 +5,44 @@ import time
 KEYS=('Enter','Tab','Escape','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Space','Backspace','Home','End',
       'ctrl+z','ctrl+a','ctrl+y','ctrl+shift+z','ctrl+shift+a')
 KEY_NAMES={k.lower():k for k in KEYS}
+MODIFIERS=('Shift','Control','Alt','Meta')
+BUTTONS=('left','right','middle')
+HOLDS=MODIFIERS+tuple(k for k in KEYS if '+' not in k)
+
+def hold_name(value):
+    for name in HOLDS:
+        if isinstance(value,str) and name.lower()==value.lower():return name
+    raise ValueError('unsupported hold')
+
+def starts_press(act):
+    return act['action'] in ('down','click','drag','path','button_down')
+
+def conflicts(scope,act,pressed=False):
+    if scope=='pointer':return starts_press(act) and not pressed
+    return starts_press(act) or act['action'] in ('move','scroll','type','key','hold')
+
+class InterruptedInput(Exception):
+    pass
+
+def check_input(record):
+    if record.get('code')=='user_input':raise InterruptedInput
+
+async def release_holds(s):
+    """Release only inputs owned by this session. Keep failed releases visible."""
+    async with s.release_lock:
+        errors=[]
+        for button in sorted(s.held_buttons):
+            try:
+                await s.p.mouse.up(button=button)
+                s.held_buttons.remove(button)
+                s.trace_pointer('mouseup')
+            except Exception as exc:errors.append(exc)
+        for key in reversed(tuple(s.held_keys)):
+            try:
+                await s.p.keyboard.up(key)
+                del s.held_keys[key]
+            except Exception as exc:errors.append(exc)
+        if errors:raise errors[0]
 
 def key_name(value):
     key=KEY_NAMES.get(str(value).lower())
@@ -18,11 +56,12 @@ def input_value(act):
 
 def xy(act,keys,screen):
     values=[]
-    for key,size in zip(keys,screen,strict=True):
+    pixels=act.get('image_size') if act.get('action')=='move' else None
+    for key,size,extent in zip(keys,screen,pixels or (1000,1000),strict=True):
         v=act.get(key)
-        if type(v) not in (float,int) or not 0<=v<=1000:
+        if type(v) not in (float,int) or not 0<=v<=extent or (pixels and v==extent):
             raise ValueError('invalid pointer coordinate')
-        values.append(min(size-1,round(v*size/1000)))
+        values.append(min(size-1,round(v*size/extent)))
     return tuple(values)
 
 async def send(s,act,record,ready):
@@ -56,7 +95,11 @@ async def send(s,act,record,ready):
         duration=getattr(s,'min_move_ms',0)/1000
         interval=getattr(s,'move_interval_ms',16)/1000
         n=max(n,math.ceil(duration/interval))
+        # A bare tracking move needs only its destination. Preserve held gestures and timed moves.
+        if getattr(s,'parallel_dsl',False) and op=='move' and not s.held and not duration and not act.get('prediction') and not act.get('intent'):
+            n=1
         for i in range(1,n+1):
+            check_input(record)
             if approach and approach.revoked:
                 from redirect import brake
                 await brake(s,approach,mouse,trace)
@@ -82,6 +125,7 @@ async def send(s,act,record,ready):
                 s.log('move_ack',step=record['step'],xy=pos)
             if i<n:await asyncio.sleep(interval)
     async def press():
+        check_input(record)
         await mouse.down()
         s.held=True
         trace("mousedown")
@@ -93,19 +137,22 @@ async def send(s,act,record,ready):
         s.log('released',step=record['step'],xy=s.cursor)
     record['status']='in flight'
     started=time.monotonic()
-    if getattr(s,'parallel_dsl',False):
+    if getattr(s,'parallel_dsl',False) or getattr(s,'fact_history',False):
         record['start_ms']=round((started-s.started)*1000)
     ready.set_result(started)
     if dest:
-        s.log('move_start',step=record['step'],dest=dest)
+        stationary=op=='click' and act.get('at_cursor')
+        if stationary and dest!=tuple(round(v) for v in s.cursor):raise ValueError('pointer changed before click')
+        if not stationary:s.log('move_start',step=record['step'],dest=dest)
         if approach:
             try:
                 approach.check()
-                if not approach.revoked:await move(dest)
+                if not stationary and not approach.revoked:await move(dest)
                 if not await approach.authorize():return
             finally:
                 s.approach=None
-        else:await move(dest)
+        elif not stationary:await move(dest)
+    check_input(record)
     if op=='drag' and act.get('path_mode')=='track':
         from visual_control import Tracker
         from feedback import pixels
@@ -128,12 +175,32 @@ async def send(s,act,record,ready):
     s.log('dispatch',step=record['step'],op=op,point=dest,end=end)
     if op=='move':return
     if op=='down':await press()
+    elif op=='release':
+        await release_holds(s)
     elif op=='up':await release()
+    elif op=='button_down':
+        button=act['button']
+        if button not in BUTTONS:raise ValueError('unsupported button')
+        if button not in s.held_buttons:
+            check_input(record)
+            await mouse.down(button=button)
+            s.held_buttons.add(button)
+            trace('mousedown')
+            if record.get('scope')=='pointer':
+                await mouse.up(button=button)
+                s.held_buttons.discard(button)
+                trace('mouseup')
+    elif op=='hold':
+        key=hold_name(act['value'])
+        if key not in s.held_keys:
+            await page.keyboard.down(key)
+            s.held_keys[key]=None
     elif op=='path':
         s.log('path_start',step=record['step'],waypoints=len(act['points']),samples=len(route))
         await press()
         try:
             for pos in route[1:]:
+                check_input(record)
                 await mouse.move(*pos)
                 s.cursor=pos
                 trace('mousemove')
@@ -152,6 +219,14 @@ async def send(s,act,record,ready):
         finally:await release()
     elif op=='scroll':await mouse.wheel(0,input_value(act))
     elif op=='wait':await asyncio.sleep(min(3,max(.1,float(act.get('ms',500))/1000)))
+    elif op=='sleep':await asyncio.sleep(act['ms']/1000)
+    elif op=='wait_until':
+        remaining=s.started+act['deadline_ms']/1000-time.monotonic()
+        if remaining>0:await asyncio.sleep(remaining)
     elif op=='type':await page.keyboard.insert_text(input_value(act))
-    elif op=='key':await page.keyboard.press(input_value(act))
+    elif op=='key':
+        key=input_value(act)
+        if any(k in getattr(s,'held_keys',{}) for k in key.split('+')):
+            raise ValueError('release overlapping held key before press')
+        await page.keyboard.press(key)
     else:raise ValueError('unsupported input')

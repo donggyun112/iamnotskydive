@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Prism Rally</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#080f21;color:white;font:700 2.2vmin system-ui}
+main{position:relative;width:100vmin;margin:auto}header{height:10vmin;display:flex;align-items:center;justify-content:space-between;padding:0 5vmin}
+b{letter-spacing:.25em;color:#69f4db}output{font: bold 2.2vmin monospace;white-space:pre}
+canvas{display:block;width:100%;background:radial-gradient(ellipse at top,#192947,#080f21);touch-action:none}
+</style>
+<main><header><b>PRISM RALLY</b><output></output></header><canvas width="1000" height="900"></canvas></main>
+<script>
+const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d'), statusBar=document.querySelector('output')
+const colors=['#ff7286','#ffb05c','#ffde76','#67e4cd','#7ea6ff']
+const bricks=Array.from({length:40},(_,i)=>({x:64+i%8*110,y:60+Math.floor(i/8)*44,color:colors[Math.floor(i/8)],alive:true}))
+let x=500,y=805,vx=105,vy=-190,pad=500,lives=3,score=0,hits=0,state='PRESS SPACE',last=0,delay=0
+const trail=[]
+function status(){
+  statusBar.textContent='SCORE '+String(score).padStart(4,'0')+'    LIVES '+lives+'    LEFT '+(40-score/10)
+  console.debug('grade='+JSON.stringify({kind:'round',state,score,lives,hits}))
+}
+function serve(){
+  state='PLAY'
+  x=pad;y=805;vx=(pad>500?-1:1)*105;vy=-190
+  delay=.45;trail.length=0;status()
+}
+addEventListener('keydown',e=>{if(e.code==='Space'&&state==='PRESS SPACE')serve()})
+addEventListener('pointermove',e=>{
+  const box=canvas.getBoundingClientRect()
+  pad=Math.max(144,Math.min(856,(e.clientX-box.left)*1000/box.width))
+  if(state==='PRESS SPACE')x=pad
+})
+function step(dt){
+  if(state!=='PLAY')return
+  if(delay>0){delay-=dt;return}
+  const oldY=y
+  x+=vx*dt;y+=vy*dt
+  if(x<56||x>944){x=Math.max(56,Math.min(944,x));vx=-vx}
+  if(y<26){y=26;vy=Math.abs(vy)}
+  if(vy>0&&oldY<=808&&y>=808&&Math.abs(x-pad)<=110){
+    y=808;vy=-190;vx=155*(x-pad)/110
+    if(Math.abs(vx)<42)vx=vx<0?-42:42
+    hits++;status()
+  }
+  if(y>912){
+    if(--lives)serve()
+    else{state='GAME OVER';status()}
+    return
+  }
+  for(const b of bricks){
+    if(!b.alive||x<b.x-12||x>b.x+114||y<b.y-12||y>b.y+48)continue
+    if(oldY<=b.y-12||oldY>=b.y+48)vy=-vy
+    else vx=-vx
+    b.alive=false;score+=10
+    if(score===400)state='CLEAR'
+    status();break
+  }
+}
+function rect(x,y,w,h,r,color){
+  ctx.fillStyle=color;ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fill()
+}
+function text(msg,y,size,color){
+  ctx.fillStyle=color;ctx.font='bold '+size+'px system-ui';ctx.textAlign='center';ctx.fillText(msg,500,y)
+}
+function draw(now){
+  let dt=Math.min((now-last)/1000,.1);last=now
+  while(dt>0){step(Math.min(dt,.008));dt-=.008}
+  ctx.clearRect(0,0,1000,900)
+  ctx.strokeStyle='#344461';ctx.lineWidth=3;ctx.strokeRect(44,14,912,860)
+  for(const b of bricks)if(b.alive){
+    rect(b.x,b.y,102,36,7,b.color);rect(b.x+5,b.y+3,92,3,2,'#ffffff55')
+  }
+  rect(pad-100,820,200,20,10,'#66f9e1');rect(pad-85,822,170,4,2,'white')
+  if(state==='PLAY'||state==='PRESS SPACE'){
+    if(!trail.length||now-trail.at(-1).t>55)trail.push({x,y,t:now})
+    if(trail.length>9)trail.shift()
+    trail.forEach((p,i)=>rect(p.x-i,p.y-i,i*2,i*2,i,'#8bd9ff77'))
+    rect(x-12,y-12,24,24,12,'white')
+  }
+  if(state!=='PLAY'){
+    text(state,515,56,'white')
+    text(state==='PRESS SPACE'?'MOVE MOUSE TO STEER':'FINAL SCORE   '+score,575,24,'#69f4db')
+  }
+  requestAnimationFrame(draw)
+}
+status();requestAnimationFrame(draw)
+</script></html>

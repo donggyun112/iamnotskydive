@@ -13,7 +13,7 @@ def describe(rows,cut):
             for r in pending(rows,cut)]
 
 def reason(rows,cut,act):
-    if act['action'] in ('up','done','blocked','inspect','defer'):return
+    if act['action'] in ('up','release','done','blocked','inspect','defer'):return
     parents=pending(rows,cut)
     if not parents:return
     intent=lambda a:' '.join(a.get('intent','').lower().split())

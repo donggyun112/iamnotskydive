@@ -72,11 +72,13 @@ async def post(self,endpoint,body,step):
     accepted=[]
     compact=getattr(self.s,'compact_progress',False)
     dsl=compact and getattr(self.s,'parallel_dsl',False)
+    stopped=False
+    move_only=False
     guard=SeparatorGuard() if compact and not dsl else None
     previous=None;repeats=0
     if dsl:
         from parallel_dsl import Lines
-        parser=Lines()
+        parser=Lines(getattr(self.s,'image_size',(1000,1000)))
     elif getattr(getattr(self,'chat',None),'integrated',False):
         from integrated_stream import Stream
         schema=body.get('response_format',{}).get('json_schema',{}).get('schema',{})
@@ -118,6 +120,7 @@ async def post(self,endpoint,body,step):
                     if not raw:self.s.log('first_delta',step=step,attempt=self.attempt)
                     raw+=delta
                     self.s.log('delta',step=step,attempt=self.attempt,size=len(delta),fragment=delta)
+                stopped=stopped or flush
                 if guard and guard.feed(delta):
                     self.s.log('whitespace_recovery',step=step,attempt=self.attempt,
                                newlines=guard.lines,separators=guard.count,accepted=len(accepted))
@@ -127,8 +130,9 @@ async def post(self,endpoint,body,step):
                 try:
                     for act in parser.feed((delta or '')+'\n' if flush else delta):
                         if compact and act['action']!='observe':
-                            repeats=repeats+1 if act==previous else 1
-                            previous=act
+                            physical={k:v for k,v in act.items() if k not in ('intent','prediction')} if dsl else act
+                            repeats=repeats+1 if physical==previous else 1
+                            previous=physical
                             if (draining or repeats>=4) and hasattr(self.s,'proposals'):
                                 self.s.proposals.add(self.s,step,act,'skipped','prior command held' if draining else 'stream repetition')
                             if repeats>=4:
@@ -153,12 +157,25 @@ async def post(self,endpoint,body,step):
                         if not direct and not getattr(self,'replaying',False) and self.s.decision is None and not getattr(parser,'decision_first',False):
                             raise ValueError('First line must be observe with visible and criteria.')
                         if getattr(self,'review',None):await self.review.gate(act)
+                        if dsl and getattr(self,'before_input',None) and act['action']!='release':
+                            if move_only:raise Replan('observe again after overlapping movement')
+                            if not accepted or accepted[-1]['action']=='release':
+                                move_only=await self.before_input(act['action'])
+                            if act['action'] in ('move','click','drag','path','down'):
+                                act=dict(act,independent=True)
+                            elif act['action'] not in ('up','inspect'):
+                                raise Replan('wait for observed input results before non-pointer actions')
+                        history=getattr(self.s,'history',()) if dsl and parser.skydive else ()
+                        before=len(history)
                         self.s.accept(step,act)
+                        if len(history)>before:
+                            history[before]['command']=parser.source_line
                         accepted.append(act)
                 except Replan as exc:
                     if dsl:
                         # Later pointer lines depend on the rejected command. Do not hold the stream open.
                         self.s.log('dsl_interrupted',step=step,attempt=self.attempt,reason=str(exc))
+                        if parser.plan is not None:self.s.future=parser.plan
                         return reply(),sent,time.monotonic()
                     if os.getenv('DRAIN_REPLAN')=='1':
                         # Preserve the stream and usage without dispatching dependent commands.
@@ -178,8 +195,13 @@ async def post(self,endpoint,body,step):
         try:
             parser.finish()
             terminal=getattr(parser,'terminal',None)
-            if dsl and parser.plan is not None:self.s.future=parser.plan
+            if dsl and terminal and not stopped:raise ValueError('incomplete terminal response')
+            if dsl and parser.plan is not None:
+                self.s.future=parser.plan
+                if not accepted:self.s.plan_only=True
             if dsl and terminal and terminal['action']=='done':
+                if getattr(self,'before_input',None):
+                    raise Replan('completion needs a post-input observation')
                 proof=terminal['intent']
                 self.s.observe_goal(step,dict(action='observe',visible=proof,
                     criteria=[dict(name=self.s.goal,state='met',evidence=proof)]))
@@ -200,6 +222,8 @@ async def post(self,endpoint,body,step):
         self.s.log('observe_only',step=step)
     if not accepted and not invalid and not draining:
         if not dsl:invalid='Expected executable JSON command.'
+        elif parser.skydive and stopped and not raw.strip():
+            self.s.log('observe_only',step=step)
         elif not parser.wait and parser.plan is None:invalid='Expected DSL input.'
     if invalid:
         self.s.protocol_error=invalid

@@ -15,7 +15,13 @@ else:
 a.goals[app]=goal
 a.watch.fixture_script=script
 async def main():
- async def setup(s):await arm(s.p,s.out)
+ async def setup(s):
+  if game=='pong':
+   def grade(msg):
+    if msg.text.startswith('{"i":'):record(s.out,'pong',**json.loads(msg.text))
+   s.p.on('console',grade)
+   await s.p.evaluate('begin(false)')
+  else:await arm(s.p,s.out)
  timer=asyncio.timeout(None)
  original=a.watch.Session.log
  def measured(self,event,**kw):

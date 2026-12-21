@@ -1,0 +1,24 @@
+<!doctype html><style>body{margin:0;background:#0b152a}canvas{display:block}</style><canvas width="1000" height="1000"></canvas><script>
+const c=document.querySelector('canvas').getContext('2d')
+const serves=[[500,-315],[360,410],[750,480],[600,-700],[420,480],[280,-530],[660,-330],[460,340]]
+let pad=500,start,score=0,last=-1,mirror=false,hit=false
+onmousemove=e=>pad=Math.min(890,Math.max(110,e.clientX))
+function draw(t){
+ c.fillStyle='#0b152a';c.fillRect(0,0,1000,1000)
+ c.fillStyle='#284269';c.fillRect(0,80,1000,4)
+ c.fillStyle='#52ebcb';c.fillRect(pad-110,900,220,20)
+ const dt=Math.max(0,t-start),i=Math.floor(dt/5500),u=dt%5500/5000
+ c.font='bold 32px monospace';c.fillText('PONG   '+(i>=8?'FINISHED':'SERVE '+(i+1)+'/8')+'      RETURNS '+score,44,54)
+ if(i>=8)return
+ const [x,v]=serves[i],pos=a=>{let b=985-Math.abs(970-Math.abs(x+v*a-15));return mirror?1000-b:b}
+ if(u>=1&&last<i){
+  last=i;let target=pos(1),error=Math.abs(target-pad);hit=error<=125
+  score+=Number(hit);console.log(JSON.stringify({i,target,pad,error,hit}))
+ }
+ if(u<=1||hit){
+ c.fillStyle='#fff';c.beginPath();c.arc(pos(u),110+775*(1-Math.abs(1-u)),15,0,7);c.fill()
+ }
+ requestAnimationFrame(draw)
+}
+window.begin=m=>{mirror=m;start=performance.now();requestAnimationFrame(draw)}
+</script>

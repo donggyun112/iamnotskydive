@@ -35,9 +35,9 @@ def dependency(s, act):
                 return row['step'], 'same input outstanding at capture'
     held = s.held
     for row in s.history[s.finished:]:
-        if row['status']=='superseded':continue
+        if row['status'] in ('superseded','interrupted') or row.get('code')=='user_input':continue
         kind = row['action']['action']
-        if kind in ('down','up','drag','path','click'):
-            held = kind == 'down'
+        if kind in ('down','up','drag','path','click','button_down','release'):
+            held = kind in ('down','button_down')
     if (op == 'up' and not held) or (op in ('down','click','drag','path') and held):
         return len(s.history), 'incompatible projected button state'

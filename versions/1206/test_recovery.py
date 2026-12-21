@@ -23,6 +23,102 @@ def frame(n, change=None, finished=1):
 
 
 class RecoveryTest(unittest.TestCase):
+    def test_action_window_prefers_local_click_and_completed_drag_over_motion(self):
+        from temporal import ActionWindow
+        window=ActionWindow()
+        window.begin(1)
+        def shot(n,finished,pixels,op=None,local=0,after=None):
+            recent=[] if not op else [dict(step=finished,op=op,after=after or n,local_changed_pixels=local)]
+            f=SimpleNamespace(n=n,at=n,pic=str(n),finished=finished,
+                              delta=dict(pixels=pixels),effects=dict(recent=recent))
+            window.observe(f)
+            return f
+        shot(1,0,25000)
+        click=shot(2,1,16,'click',16)
+        shot(3,1,12000,'click',16,after=2)
+        drag=shot(4,2,80,'drag',40)
+        shot(5,3,9000,'click',0)
+        self.assertEqual(window.take(shot(6,3,20)),[click,drag])
+
+    def test_action_window_filters_still_frames_and_resets_at_inference(self):
+        from temporal import ActionWindow
+        window=ActionWindow()
+        def shot(n,pixels=0,pointer=False):
+            f=SimpleNamespace(n=n,at=n,pic=str(n),finished=0,
+                              delta=dict(pixels=pixels,pointer_motion=pointer))
+            window.observe(f)
+            return f
+        window.begin(2)
+        shot(1,500)
+        shot(2,1)
+        shot(3,200,True)
+        self.assertEqual(window.take(shot(4)),[])
+        window.begin(5)
+        shot(5,30)
+        self.assertEqual(window.take(shot(6)),[])
+        window.begin(7)
+        first=shot(7,12)
+        window.begin(8)
+        for i in range(8,110):shot(i)
+        self.assertEqual(window.take(shot(110,45)),[first])
+        self.assertEqual(window.take(shot(111,900)),[])
+
+    def test_action_window_preserves_transients_and_orders_distinct_inputs(self):
+        from temporal import ActionWindow
+        from freefall_input import add_action_frames
+        window=ActionWindow()
+        window.begin(1)
+        def shot(n,pic,finished,pixels):
+            f=SimpleNamespace(n=n,at=n,pic=pic,finished=finished,obs={},
+                              delta=dict(pixels=pixels))
+            window.observe(f)
+            return f
+        shot(1,'A',0,30)
+        shot(2,'B',0,12)
+        self.assertEqual([f.pic for f in window.take(shot(3,'A',0,30))],['B'])
+        window.begin(4)
+        shot(4,'first',0,15)
+        shot(5,'second',1,500)
+        shot(6,'third',1,350)
+        latest=shot(7,'current',2,30)
+        frames=window.take(latest)
+        def request(images):
+            user=dict(content=[dict(type='text',text='meta')]+[
+                dict(type='image_url',image_url=dict(url=x)) for x in images])
+            add_action_frames(user,frames,latest,0)
+            self.assertEqual(user['content'][0]['text'],'meta')
+            return [p['image_url']['url'].split(',')[-1] for p in user['content'] if p['type']=='image_url']
+        self.assertEqual(request(['current']),['first','second','current'])
+        self.assertEqual(request(['zoom','current']),['second','zoom','current'])
+
+    @patch.dict('os.environ',FREEFALL_INPUT='1',INTEGRATED='1',ROLLING_TRIAL='1',PARALLEL_DSL='0')
+    def test_json_frame_before_ack_keeps_text_but_not_old_pixels(self):
+        from conversation import Conversation,fingerprint
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            chat=Conversation(tmp,'operator','test',None)
+            for n in (1,2):
+                (chat.path.parent/f'frame-{n}.jpg').write_bytes(base64.b64decode(frame(n).pic))
+            row=dict(step=1,status='ACK',receipt_ms=101,action=dict(action='click',x=15,y=20))
+            state=dict(goal='test',asset=None,history=[row],receipts_before_capture=0,
+                       latest={},latest_frame=1,capture_ms=100,inputs_unfinished_at_capture=[1],
+                       fact_history=True,executor_now=dict(finished=1,accepted=1),journal=[])
+            first=chat.prepare(1,state)
+            self.assertIn('Unresolved in this frame: [1]',first['messages'][-1]['content'][-1]['text'])
+            raw='{"decision":{"status":"ongoing","commands":[]}}'
+            chat.finish(1,state,first,dict(choices=[dict(message=dict(content=raw))]),0,1)
+            state.update(latest_frame=2,capture_ms=102,receipts_before_capture=1,inputs_unfinished_at_capture=[])
+            msgs=chat.prepare(2,state)['messages']
+            self.assertEqual([m['role'] for m in msgs],['system','user','assistant','user'])
+            self.assertEqual(msgs[2]['content'],raw)
+            self.assertEqual(fingerprint(msgs[:-1]),chat.data['turns'][0]['next_prefix'])
+            self.assertEqual([p['type'] for p in msgs[1]['content']],['text'])
+            prior=json.loads(msgs[1]['content'][0]['text'])
+            self.assertEqual(prior['capture_ms'],100)
+            self.assertNotIn('journal',prior)
+            self.assertNotIn('Unresolved in this frame',msgs[-1]['content'][-1]['text'])
+            self.assertEqual(sum(p['type']=='image_url' for p in msgs[-1]['content']),1)
+
     def setUp(self):
         self.feedback = Feedback()
         self.action = dict(action='drag', expected_effect='beyond_path',

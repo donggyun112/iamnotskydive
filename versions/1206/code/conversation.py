@@ -165,17 +165,26 @@ class Conversation:
         frame=int(state['latest_frame'])
         raw = obj['choices'][0]['message']['content']
         if not isinstance(raw,str):raise RuntimeError('no assistant response')
-        reply = dict(role='assistant',content=obj.get('stream_text',raw) if state.get('full_history') else raw)
+        reply = dict(role='assistant',content=obj.get('stream_text',raw) if state.get('full_history') or state.get('parallel_dsl') else raw)
         usage = obj.get('usage') or {}
         metrics = dict(step=step,session_id=payload['session_id'],worker=os.getpid(),
                        sent=sent,received=received,messages=len(prefix)+1,frame=frame,prefix=prefix_hash,
                        reasoning_tokens=(usage.get('completion_tokens_details') or {}).get('reasoning_tokens'),
                        completion_tokens=usage.get('completion_tokens'),cost=usage.get('cost'),provider=obj.get('provider'),prompt=usage.get('prompt_tokens'),
                        cached=(usage.get('prompt_tokens_details') or {}).get('cached_tokens'))
-        from freefall_input import enabled
+        from freefall_input import enabled,text_turn
         archive=prefix if enabled() else self.messages()
+        if self.integrated and enabled() and state.get('parallel_dsl') and os.getenv('INPUT_CONTRACT')=='skydive':
+            from freefall_input import visual_history
+            recent=turns[self.data.get('visual_checkpoint',0):]+[dict(user=user,assistant=reply)]
+            next_prefix=fingerprint(prefix[:1]+visual_history(recent))
+        elif self.integrated and enabled():
+            next_prefix=fingerprint(archive+text_turn(user,reply,dsl=state.get('parallel_dsl')))
+        else:
+            continuation=[user,reply] if reply['content'] else ([user] if state.get('full_history') else [])
+            next_prefix=fingerprint(archive+continuation)
         turns.append(dict(patch_group=obj.get('patch_group'),full_history=bool(state.get('full_history')),sheet_size=self.data.get('sheet_size',1),current_only=self.current_only,user=user,assistant=reply,metrics=metrics,history=state['history'],
-                          next_prefix=fingerprint(archive+([user,reply] if reply['content'] else ([user] if state.get('full_history') else [])))))
+                          next_prefix=next_prefix))
         if os.getenv('ROLLING_TRIAL')=='1':turns.sort(key=lambda t:t['metrics']['step'])
         self.commit()
         return raw,metrics
