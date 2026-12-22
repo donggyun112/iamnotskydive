@@ -105,9 +105,10 @@ class Pace:
         speed=self.speed()
         if speed is None:return shortest
         limits=[STEP/speed] if speed else []
-        if len(self.onsets)>=4:  # two looks for each new event
+        if len(self.onsets)>=4:  # two looks for each new event, the first early enough to answer before the next one
             times=list(self.onsets)
-            limits.append(statistics.median(b-a for a,b in zip(times,times[1:]))/2)
+            period=statistics.median(b-a for a,b in zip(times,times[1:]))
+            limits.append(min(period/2,period-self.delay_ms/1000))
         return max(shortest,min(limits+[self.delay_ms/1000])) if limits else shortest
 
     def replied(self,reply):

@@ -83,10 +83,14 @@ class Detect(unittest.TestCase):
         self.assertEqual(at(.01),.75)                        # one reply at a time
         self.assertEqual(at(.01,100),.25)
         at(.01)
-        p.onsets.extend(i*.8 for i in range(5))              # slow motion, but something new every 0.8 s
-        self.assertEqual(round(p.interval(.25),3),.4)
+        p.onsets.extend(i*1.2 for i in range(5))             # slow motion, but something new every 1.2 s
+        self.assertEqual(round(p.interval(.25),3),.45)       # what a 0.75 s reply leaves of that
         self.assertEqual(at(1.2),.25)
-        self.assertEqual(at(0),.4)                           # changes in place, nothing travels
+        self.assertEqual(at(0),.45)                          # changes in place, nothing travels
+        for period,gap in ((.8,.25),(5,.75)):                # no time to spare, and plenty of it
+            p.onsets.clear()
+            p.onsets.extend(i*period for i in range(5))
+            self.assertEqual(at(0),gap)
         p.onsets.clear()
         self.assertEqual(at(0),.25)                          # change nobody can explain
 
