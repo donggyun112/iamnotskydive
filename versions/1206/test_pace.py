@@ -87,6 +87,9 @@ class Detect(unittest.TestCase):
         self.assertEqual(round(p.interval(.25),3),.45)       # what a 0.75 s reply leaves of that
         self.assertEqual(at(1.2),.25)
         self.assertEqual(at(0),.45)                          # changes in place, nothing travels
+        p.onsets.clear()
+        p.onsets.extend((0,1.2,4.8,8.4,9.6,12))              # the same period with more than half the events missed
+        self.assertEqual(at(0),.45)
         for period,gap in ((.8,.25),(5,.75)):                # no time to spare, and plenty of it
             p.onsets.clear()
             p.onsets.extend(i*period for i in range(5))

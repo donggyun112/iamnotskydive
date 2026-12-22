@@ -107,7 +107,9 @@ class Pace:
         limits=[STEP/speed] if speed else []
         if len(self.onsets)>=4:  # two looks for each new event, the first early enough to answer before the next one
             times=list(self.onsets)
-            period=statistics.median(b-a for a,b in zip(times,times[1:]))
+            # An event missed beside our own input makes a gap two or three periods long. Go by the short gaps.
+            gaps=sorted(b-a for a,b in zip(times,times[1:]))
+            period=gaps[len(gaps)//4]
             limits.append(min(period/2,period-self.delay_ms/1000))
         return max(shortest,min(limits+[self.delay_ms/1000])) if limits else shortest
 
