@@ -8,10 +8,17 @@ class Proposals:
         self.last=None
         self.methods={}
 
-    def add(self,s,turn,act,status,reason=None,step=None):
+    def add(self,s,turn,act,status,reason=None,step=None,*,code=None):
         row=dict(proposal_id=f'P{len(self.rows)+1}',turn=turn,attempt=getattr(s,'request_attempt',None),
                  frame=getattr(s,'source',None),action=deepcopy(act),status=status)
         if reason:row['reason']=reason
+        if status in ('skipped','withheld') and getattr(s,'skydive_input',False):
+            if reason in ('newer screen needs a fresh decision','visual change after decision frame'):
+                code='stale_context'
+            if code:row['code']=code
+            # A slower stream may finish after another observation was already sent.
+            chat=getattr(getattr(s,'channel',None),'chat',None)
+            row['feedback_turn']=max(turn,getattr(chat,'issued',turn))
         if step is not None:row['input_step']=step
         self.rows.append(row)
         if status!='skipped':

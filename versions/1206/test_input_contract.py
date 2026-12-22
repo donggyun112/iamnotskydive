@@ -9,14 +9,15 @@ import tempfile
 from types import SimpleNamespace
 import time
 import unittest
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, Mock, patch
 
 from conversation import Conversation
 from incremental import Buffer
 from integrated_stream import compact_contract
 from parallel_dsl import Lines
-from scheduling import Replan
-from watch import Session
+from scheduling import Replan, StaleContext
+from watch import SCREEN, Session
 
 
 def parse(text):
@@ -115,6 +116,22 @@ class Contract(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([a['action'] for a in parse('move1,2\ndrag\nmove3,4\nrelease')],
                              ['move','down','move','up'])
 
+    async def test_operator_prompt_distinguishes_frame_age_and_action_delay(self):
+        from operator_prompt import compose
+        system=compose(compact_contract())[0]
+        self.assertIn('current_ms - capture_ms',system)
+        self.assertIn('start_ms - capture_ms of that reply',system)
+        self.assertIn('A move targets fixed coordinates',system)
+        self.assertIn('moved, disappeared or been replaced',system)
+        self.assertIn('position useful when the input takes effect',system)
+        self.assertIn('under the cursor then',system)
+        self.assertIn('same session clock',system)
+        self.assertIn('Never infer completion',system)
+        self.assertIn('fresh frame captured after the wait',system)
+        self.assertIn('browser_capture_rtt_ms',system)
+        self.assertIn('current_utc',system)
+        self.assertNotIn('receipt_ms',system)
+
     async def test_operator_prompt_lists_executable_keys_and_buttons(self):
         from mouse import KEYS,HOLDS,BUTTONS
         from operator_prompt import compose
@@ -126,6 +143,31 @@ class Contract(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(parse(op+' '+name)),1)
         self.assertIn('Repeating drag does not lift the button',system)
         self.assertNotIn('click X,Y',system)
+
+    @patch.dict(os.environ,QWEN_DSL='1',QWEN_OBSERVE='1')
+    async def test_hybrid_contract_is_consistent_on_idle_done_and_format_retry(self):
+        state=self.begin()
+        state.update(previous_format_error='invalid first line',previous_plan_only=True)
+        system=compact_contract()
+        self.assertIn('send only the JSON observation',system)
+        self.assertIn('after the JSON observation',system)
+        self.assertNotIn('return an empty response',system)
+        self.assertNotIn('send a single line',system)
+        instruction=Conversation(self.tmp.name,system,'test',None).prepare(1,state)['messages'][-1]['content'][-1]['text']
+        self.assertIn('Start again with one valid JSON observation line',instruction)
+        self.assertIn('Put any DSL commands on following lines',instruction)
+        self.assertIn('Check already delivered inputs',instruction)
+        self.assertNotIn('DSL only',instruction)
+        self.assertNotIn('Output only commands or an empty response',instruction)
+
+    @patch.dict(os.environ,QWEN_DSL='1',QWEN_OBSERVE='1',QWEN_DECISION='1')
+    async def test_missing_act_reaches_next_observation(self):
+        from test_parallel_dsl import Transport
+        header=json.dumps(dict(visible='blank',future=[],criteria=[],decision='act'))
+        reply=await Transport().run_stream(header)
+        self.s.protocol_error=reply.protocol_error
+        self.assertIn('Missing DSL',self.request()['previous_format_error'])
+        self.assertFalse(self.s.history)
 
     async def test_wait_without_input_during_tracking(self):
         from test_parallel_dsl import Transport
@@ -178,6 +220,7 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(meta['latest']['held_modifiers'],['Shift'])
         self.assertNotIn('cursor',meta['latest'])
         self.assertNotIn('executor_now',meta)
+        self.assertNotIn('browser_capture_rtt_ms',meta)
         self.assertNotIn('inputs_unfinished_at_capture',meta)
         success,=meta['confirmed_commands']
         interrupted=meta['command_results'][0]
@@ -188,6 +231,71 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         await self.drain()
         self.assertEqual(len(self.s.history),3)
         self.assertIn('receipt_ms',self.s.history[0])
+
+    @patch.dict(os.environ,FULL_HISTORY='1',SKYDIVE_ACCUMULATE_IMAGES='latest',SKYDIVE_DELTA_HISTORY='0')
+    async def test_late_stale_feedback_only_appends_to_next_observation(self):
+        from test_parallel_dsl import Transport
+        self.s.decision_history=True
+        chat=Conversation(self.tmp.name,compact_contract(),'test',None)
+        self.s.channel=SimpleNamespace(chat=chat)
+        first=self.begin()
+        old=self.v
+        old.accept=lambda step,act:self.buf.submit(old,step,act)
+        body=chat.prepare(1,first)
+        chat.prepare(2,self.begin())
+        self.submit('move10,20')
+        await self.drain()
+        await Transport().run_stream('move30,40\nclick\n',session=old)
+        self.assertEqual(len(self.s.history),1)
+        self.assertEqual(self.s.history[0]['status'],'ACK')
+        chat.finish(1,first,body,dict(choices=[dict(message=dict(content=old.stream_text))]),0,1)
+        third=self.begin()
+        payload=chat.prepare(3,third)
+        messages=payload['messages']
+        meta=json.loads(messages[-1]['content'][0]['text'])
+        self.assertEqual(meta['command_results'],[dict(action='move',status='skipped',code='stale_context',turn=1)])
+        self.assertEqual(len(meta['confirmed_commands']),1)
+        prefix=copy.deepcopy(messages)
+        chat.finish(3,third,payload,dict(choices=[dict(message=dict(content=''))]),1,2)
+        following=chat.prepare(4,self.begin())['messages']
+        self.assertEqual(following[:len(prefix)],prefix)
+        self.assertNotIn('command_results',json.loads(following[-1]['content'][0]['text']))
+
+    @patch.dict(os.environ,FULL_HISTORY='1')
+    async def test_screen_rejection_and_duplicate_have_distinct_codes(self):
+        self.s.decision_history=True
+        self.begin()
+        for reason in ('newer screen needs a fresh decision','same pointer input outstanding at capture'):
+            self.s.proposals.add(self.s,1,dict(action='move',x=1,y=2),'withheld',reason)
+        results=self.request()['command_results']
+        self.assertEqual([r['code'] for r in results],['stale_context','pending_at_capture'])
+        self.assertEqual(self.s.proposals.last['reason'],reason)
+
+    @patch.dict(os.environ,SKYDIVE_APPEND_HISTORY='1',SKYDIVE_REQUEST_OVERLAP='1',
+                SKYDIVE_ACCUMULATE_IMAGES='latest',SKYDIVE_DELTA_HISTORY='0')
+    async def test_overlapping_requests_preserve_sent_prefix(self):
+        chat=Conversation(self.tmp.name,compact_contract(),'test',None)
+        sent={}
+        def send(i):
+            state=self.begin()
+            body=chat.prepare(i,state)
+            sent[i]=(state,copy.deepcopy(body))
+            if i>1:
+                previous=sent[i-1][1]['messages']
+                self.assertEqual(body['messages'][:len(previous)],previous)
+            return json.loads(body['messages'][-1]['content'][0]['text'])
+        def finish(i,text):
+            chat.finish(i,*sent[i],dict(choices=[dict(message=dict(content=text))]),0,1)
+        send(1)
+        send(2)
+        finish(2,'move10,20')
+        self.assertEqual(send(3)['preceding_assistant_replies_to_turns'],[2])
+        finish(1,'move30,40')
+        finish(3,'')
+        self.assertEqual(send(4)['preceding_assistant_replies_to_turns'],[1])
+        self.assertEqual([m['role'] for m in sent[4][1]['messages']],
+                         ['system','user','user','assistant','user','assistant','user'])
+        self.assertEqual([t['metrics']['step'] for t in chat.data['turns']],[1,2,3])
 
     async def test_changed_screen_exception_is_limited_to_unheld_moves(self):
         from rolling import check_overlap
@@ -202,7 +310,7 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         v=SimpleNamespace(source=f.n-1,source_view=self.v.source_view,boundary=0,prior=1)
         before=lambda op:check_overlap(s,v,2,op)
         with patch.dict(os.environ,SKYDIVE_MOVE_OVERLAP='0'):
-            with self.assertRaises(Replan):await before('move')
+            with self.assertRaises(StaleContext):await before('move')
         with patch.dict(os.environ,SKYDIVE_MOVE_OVERLAP='1'):
             with patch.dict(os.environ,SKYDIVE_MOVE_EXPIRY='age'),patch('rolling.time') as clock:
                 clock.monotonic.return_value=v.source_view.at+1
@@ -222,7 +330,19 @@ class Contract(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(Replan):await before('move')
             s.held_keys.clear()
             s.history[0]['status']='interrupted'
-            with self.assertRaises(Replan):await before('move')
+            with self.assertRaises(Replan) as caught:await before('move')
+            self.assertNotIsInstance(caught.exception,StaleContext)
+
+    async def test_recheck_effect_prompt_only(self):
+        with patch.dict(os.environ,SKYDIVE_RECHECK_EFFECT='0'):
+            base=compact_contract()
+        with patch.dict(os.environ,SKYDIVE_RECHECK_EFFECT='1'):
+            prompt=compact_contract()
+            self.assertIn('even if you sent no command',prompt)
+            self.assertIn('No written state or plan is required.',prompt)
+            self.assertEqual(parse(''),[])
+            self.assertEqual(parse('move40,50')[0]['x'],40)
+        self.assertNotIn('even if you sent no command',base)
 
     @patch.dict(os.environ,REACTIVE='1',VISUAL_CONTROL='1',ALL_FRAMES='1',SKYDIVE_TASK_DB='')
     async def test_command_then_note_and_interval_images(self):
@@ -247,11 +367,24 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(visual_history([turn]),[original,reply])
         self.assertNotIn('Intermediate',str(visual_history([turn,turn])))
 
+    @patch.dict(os.environ,SKYDIVE_ACCUMULATE_IMAGES='paired')
+    async def test_paired_frame_selection(self):
+        from freefall_input import paired_frames
+        frames=[SimpleNamespace(at=t,pic=str(t)) for t in (0,.3,.4,1)]
+        self.assertEqual(paired_frames(frames,frames[-1]),[frames[1]])
+        self.assertEqual(paired_frames(frames,frames[0]),[])
+        frames[-1].full_jpg=b'full'
+        self.assertEqual(paired_frames(frames,frames[-1]),[])
+        del frames[-1].full_jpg
+        frames[-1].pic=frames[1].pic
+        self.assertEqual(paired_frames(frames,frames[-1]),[])
+
     @patch.dict(os.environ,SKYDIVE_ACCUMULATE_IMAGES='1')
     async def test_identical_idle_observations_use_latest_only(self):
         from freefall_input import visual_history
         def turn(i,url='a',reply='',**extra):
-            meta=dict(latest=dict(screen=[1000,1000]),capture_ms=i,current_ms=i+1,**extra)
+            meta=dict(latest=dict(screen=[1000,1000]),capture_ms=i,current_ms=i+1,
+                      current_utc=f'2026-12-22T00:00:{i:02d}+00:00',browser_capture_rtt_ms=i/2,**extra)
             return dict(user=dict(role='user',content=[dict(type='text',text=json.dumps(meta)),
                 dict(type='image_url',image_url=dict(url=url))]),assistant=dict(role='assistant',content=reply))
         turns=[turn(i) for i in range(36)]
@@ -290,6 +423,39 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Intermediate capture_ms=4000',str(messages))
         self.assertEqual(images(visual_history(turns[:3])),list('12345'))
 
+    async def test_repeat_feedback_compares_final_images_and_full_responses(self):
+        from freefall_input import repeated_output
+        def user(*urls):
+            return dict(content=[dict(type='image_url',image_url=dict(url=url)) for url in urls])
+        for output in ('plan select tool','move1,2\ndrag\nmove3,4\nrelease'):
+            turns=[dict(user=user(mid,'same'),assistant=dict(content=output)) for mid in ('a','b')]
+            self.assertEqual(repeated_output(turns,user('same')),dict(turns_per_cycle=1,cycles=2,same_final_image=True))
+            self.assertFalse(repeated_output(turns,user('changed'))['same_final_image'])
+            turns[0]['assistant']['content']='other'
+            self.assertIsNone(repeated_output(turns,user('same')))
+            for t in turns:t['assistant']['content']=''
+            self.assertIsNone(repeated_output(turns,user('same')))
+        cycle=[dict(user=user(str(i)),assistant=dict(content=f'move{i},2')) for i in range(4)]
+        self.assertEqual(repeated_output(cycle*3,user('0')),dict(turns_per_cycle=4,cycles=3,same_final_image=True))
+        self.assertFalse(repeated_output(cycle*2,user('1'))['same_final_image'])
+        self.assertEqual(repeated_output(cycle+cycle[1:],user('0'))['turns_per_cycle'],3)
+        self.assertIsNone(repeated_output(cycle+cycle[:3],user('0')))
+
+    async def test_qwen_mixed_resolution_history(self):
+        from freefall_input import compact_replies,skydive_input
+        rows=[dict(status='ACK',start_ms=i,command='move60,660',action=act) for i,act in enumerate(
+            [dict(action='move',image_size=[1500,1500]),dict(action='move')])]
+        with patch.dict('os.environ',QWEN_DSL='1'):
+            moves=skydive_input(dict(execution_history=rows))['confirmed_commands']
+            self.assertEqual([m['source_screen'] for m in moves],[[1500,1500],[1000,1000]])
+        with patch.dict('os.environ',QWEN_DSL='0'):
+            self.assertNotIn('source_screen',skydive_input(dict(execution_history=rows))['confirmed_commands'][0])
+        history=[dict(role=r,content=x) for x in 'XABABAB' for r in ('user','assistant')]
+        result=compact_replies(history,dict(turns_per_cycle=2,cycles=3))
+        self.assertEqual([m for m in result if m['role']=='user'],history[::2])
+        self.assertEqual([m for m in result if m['role']=='assistant'],[history[1],*history[-3::2]])
+        self.assertEqual(len(history),14)
+
     async def test_split_observations_preserve_history_and_current(self):
         from freefall_input import split_observations
         def packet(*values):
@@ -306,6 +472,27 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(messages,before)
         self.assertEqual(split_observations(split),split)
 
+    async def test_pong_waits_for_start_click(self):
+        from isolated_browser import worker_browser
+        from playwright.async_api import async_playwright
+        async with async_playwright() as pw:
+            browser=await worker_browser(pw)
+            try:
+                page=await browser.new_page(viewport=dict(width=1000,height=1000))
+                await page.context.set_offline(True)
+                await page.set_content((Path(__file__).resolve().parents[2]/'apps/pong/index.html').read_text())
+                button=page.get_by_role('button',name='START GAME')
+                await button.hover()
+                self.assertTrue(await page.evaluate('start === undefined'))
+                await button.click(timeout=2000)
+                started=await page.evaluate('start')
+                self.assertIsNotNone(started)
+                self.assertEqual(await button.count(),0)
+                await page.mouse.click(500,540)
+                self.assertEqual(await page.evaluate('start'),started)
+            finally:
+                await browser.close()
+
     async def test_browser_pixel_click_and_two_observations(self):
         from isolated_browser import worker_browser
         from playwright.async_api import async_playwright
@@ -318,14 +505,14 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         async with async_playwright() as pw:
             browser=await worker_browser(pw)
             try:
-                p=await browser.new_page(viewport=dict(width=800,height=600))
+                p=await browser.new_page(viewport=dict(width=1376,height=890))
                 await p.context.set_offline(True)
                 await p.set_content("""<script>window.events=[]
                     for(const k of ['mousemove','click'])addEventListener(k,e=>events.push([k,e.clientX,e.clientY]))
                     </script>""")
                 s=self.s
                 s.p=p
-                s.screen=(800,600)
+                s.screen=(1376,890)
                 s.reactive=s.visual_control=True
                 s.timeline.all_frames=True
                 system=compose(compact_contract())[0]
@@ -343,13 +530,16 @@ class Contract(unittest.IsolatedAsyncioTestCase):
                         w,h=meta['latest']['screen']
                         self.assertEqual(decode(jpg).shape[:2],(h,w))
                         self.assertEqual(set(meta['latest']),{'screen','held_modifiers'})
+                        self.assertEqual(datetime.fromisoformat(meta['current_utc']).utcoffset(),timedelta(0))
+                        self.assertGreater(meta['browser_capture_rtt_ms'],0)
+                        self.assertLessEqual(meta['browser_capture_rtt_ms'],meta['current_ms']-meta['capture_ms']+1)
                         for k in ('executor_now','receipt_ms','inputs_unfinished_at_capture','motion_cues','proposal_id'):
                             self.assertNotIn(k,json.dumps(meta))
                         if i==1:
                             self.assertLess(decode(jpg)[:20,:15].min(),50)
                             text='inspect'
                         elif i==2:
-                            self.assertEqual((w,h),(1200,900))
+                            self.assertEqual((w,h),(1376,890))
                             text='move1050,600\nclick'
                         elif i==3:text=''
                         elif i==4:
@@ -357,7 +547,7 @@ class Contract(unittest.IsolatedAsyncioTestCase):
                                              ['inspect','move1050,600\nclick'])
                             self.assertEqual([m['role'] for m in messages],
                                              ['system','user','assistant','user','assistant','user','user'])
-                            self.assertEqual((w,h),(800,600))
+                            self.assertEqual((w,h),(1024,660))
                             self.assertEqual([c['command'] for c in meta['confirmed_commands']],['move1050,600','click'])
                             text='click'
                         elif i==5:text=''
@@ -380,9 +570,32 @@ class Contract(unittest.IsolatedAsyncioTestCase):
                     s.closing_capture=True
                     await observer
                 self.assertEqual(await p.evaluate('events'),[
-                    ['mousemove',700,400],['click',700,400],['click',700,400]])
+                    ['mousemove',1050,600],['click',1050,600],['click',1050,600]])
                 self.assertEqual(s.timeline.last_major,0)
             finally:await browser.close()
+
+    @patch.dict(os.environ,SKYDIVE_UNCAPPED_REQUESTS='1')
+    async def test_uncapped_requests_can_start_third_before_first_two_finish(self):
+        import rolling
+        s=self.s
+        started=[]
+        stopped=[]
+        async def one(i,f):
+            started.append((i,f.n))
+            if i==3:
+                s.stop='done'
+                return
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.append(i)
+        with patch('rolling.result_frame',AsyncMock(return_value=SimpleNamespace(n=1))), \
+             patch('rolling.ready_frame',side_effect=lambda s,last,overlap:SimpleNamespace(n=last+1)), \
+             patch('rolling.time') as clock:
+            clock.monotonic.side_effect=range(20)
+            self.assertEqual(await asyncio.wait_for(rolling.overlapping_requests(s,one),2),'done')
+        self.assertEqual(started,[(1,1),(2,2),(3,3)])
+        self.assertCountEqual(stopped,[1,2])
 
     @patch.dict(os.environ,SKYDIVE_REQUEST_OVERLAP='1')
     async def test_overlapping_requests_keep_history_in_request_order(self):
@@ -449,6 +662,53 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r['action']['x'] for r in self.s.history],[20,40])
 
     @patch.dict(os.environ,SKYDIVE_REQUEST_OVERLAP='1',SKYDIVE_NEWER_MOVE='1')
+    async def test_newer_move_checks_every_intervening_input(self):
+        views=[]
+        for _ in range(3):
+            self.begin()
+            views.append(self.v)
+        for i in (1,2):
+            self.buf.submit(views[i-1],i,parse(f'move{i}0,20')[0])
+            self.buf.finish(i)
+            await self.drain()
+        first=self.s.history[0]
+        move=parse('move30,40')[0]
+        for op in ('click','button_down','key','release'):
+            with patch.dict(first['action'],action=op),self.assertRaises(Replan):
+                self.buf.submit(self.v,3,move)
+        for fields in (dict(status='interrupted'),dict(continuation=True),dict(code='user_input')):
+            with patch.dict(first,fields),self.assertRaises(Replan):
+                self.buf.submit(self.v,3,move)
+        for fields in (dict(frame=self.v.source),dict(turn=4),dict(input_step=99)):
+            with patch.dict(self.s.proposals.rows[0],fields),self.assertRaises(Replan):
+                self.buf.submit(self.v,3,move)
+        with self.assertRaisesRegex(Replan,'same pointer'):
+            self.buf.submit(self.v,3,parse('move10,20')[0])
+        self.buf.submit(self.v,3,move)
+        with self.assertRaises(Replan):self.buf.submit(self.v,3,dict(action='click'))
+        self.buf.finish(3)
+        await self.drain()
+        self.assertEqual([r['action']['x'] for r in self.s.history],[10,20,30])
+
+    @patch.dict(os.environ,SKYDIVE_REQUEST_OVERLAP='1',SKYDIVE_NEWER_MOVE='1')
+    @patch.dict(os.environ,SKYDIVE_REPLACE_QUEUED_MOVE='0')
+    async def test_newer_move_failure_after_earlier_ack(self):
+        views=[]
+        for _ in range(3):
+            self.begin()
+            views.append(self.v)
+        self.buf.submit(views[0],1,parse('move10,10')[0])
+        self.buf.finish(1)
+        await self.drain()
+        with patch('watch.send',side_effect=RuntimeError('failed movement')) as send:
+            self.buf.submit(views[1],2,parse('move20,20')[0])
+            self.buf.finish(2)
+            self.submit('move30,30')
+            await self.drain()
+            send.assert_awaited_once()
+        self.assertEqual(self.s.history[-1]['status'],'superseded')
+
+    @patch.dict(os.environ,SKYDIVE_REQUEST_OVERLAP='1',SKYDIVE_NEWER_MOVE='1')
     async def test_newer_move_respects_intervention(self):
         self.begin()
         older=self.v
@@ -462,6 +722,7 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.s.history),1)
 
     @patch.dict(os.environ,SKYDIVE_REQUEST_OVERLAP='1',SKYDIVE_NEWER_MOVE='1')
+    @patch.dict(os.environ,SKYDIVE_REPLACE_QUEUED_MOVE='0')
     async def test_newer_move_waits_for_success(self):
         for case in ('success','failure','interrupted','queued'):
             with self.subTest(case=case):
@@ -492,6 +753,20 @@ class Contract(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(dispatched,[20,40] if expected=='ACK' else [20])
 
     @patch.dict(os.environ,SKYDIVE_REQUEST_OVERLAP='1',SKYDIVE_NEWER_MOVE='1')
+    @patch.dict(os.environ,SKYDIVE_REPLACE_QUEUED_MOVE='1')
+    async def test_replace_queued_move_interrupted(self):
+        self.begin()
+        older=self.v
+        self.begin()
+        self.buf.submit(older,1,parse('move20,20')[0])
+        self.buf.finish(1)
+        self.submit('move40,40')
+        await self.s.user_input('all')
+        await self.drain()
+        self.assertEqual([r['status'] for r in self.s.history],['superseded','interrupted'])
+        self.page.mouse.move.assert_not_awaited()
+
+    @patch.dict(os.environ,SKYDIVE_REQUEST_OVERLAP='1',SKYDIVE_NEWER_MOVE='1',SKYDIVE_REPLACE_QUEUED_MOVE='1')
     async def test_browser_move_queued_before_receipt(self):
         from isolated_browser import worker_browser
         from playwright.async_api import async_playwright
@@ -518,8 +793,23 @@ class Contract(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await s.p.evaluate('xs'),[345,435])
                 self.assertEqual([r['status'] for r in s.history],['ACK','ACK'])
                 self.assertLessEqual(s.history[0]['receipt_ms'],s.history[1]['start_ms'])
+                # Both arrive before the worker gets a turn. A rejected proposal must
+                # leave the original intact, then the valid move can replace it.
+                self.begin()
+                older=self.v
+                self.begin()
+                self.buf.submit(older,3,parse('move500,908')[0])
+                self.buf.finish(3)
+                with self.assertRaises(Replan):self.submit('move500,908')
+                self.assertEqual(s.history[-1]['status'],'queued')
+                self.submit('move600,908')
+                await self.drain()
+                self.assertEqual(await s.p.evaluate('xs'),[345,435,600])
+                self.assertEqual([r['status'] for r in s.history[-2:]],['superseded','ACK'])
+                self.assertNotIn('start_ms',s.history[-2])
             finally:await browser.close()
 
+    @patch('watch.VIEW',SCREEN)  # Model pixels equal browser pixels here.
     async def test_browser_stream_drag_delivery(self):
         from test_parallel_dsl import Transport
         from isolated_browser import worker_browser
@@ -707,6 +997,28 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.submit('release')
         await self.drain()
         self.page.mouse.up.assert_awaited_once_with(button='left')
+
+    @patch.dict(os.environ,QWEN_DSL='1',QWEN_OBSERVE='1',QWEN_HELD_BUTTONS='1')
+    async def test_hybrid_buttons_at_capture(self):
+        from freefall_input import skydive_input
+        self.begin()
+        old=self.capture()
+        self.buf.submit(self.v,self.turn,dict(action='button_down',button='left'))
+        self.buf.finish(self.turn)
+        await self.drain()
+        self.assertEqual(self.request(old)['latest']['held_buttons'],[])
+        self.assertEqual(self.request()['latest']['held_buttons'],['left'])
+        self.buf.submit(self.v,self.turn,dict(action='button_down',button='right'))
+        self.buf.finish(self.turn)
+        await self.drain()
+        self.assertEqual(self.request()['latest']['held_buttons'],['left','right'])
+        self.buf.submit(self.v,self.turn,dict(action='release'))
+        self.buf.finish(self.turn)
+        await self.drain()
+        self.assertEqual(self.request()['latest']['held_buttons'],[])
+        for flag in ('QWEN_DSL','QWEN_OBSERVE','QWEN_HELD_BUTTONS'):
+            with patch.dict(os.environ,{flag:'0'}):
+                self.assertNotIn('held_buttons',skydive_input(dict(latest=old.obs))['latest'])
 
     async def test_response_frame_move_and_release(self):
         self.begin()

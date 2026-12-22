@@ -1,6 +1,6 @@
 import os
 from copy import deepcopy
-from scheduling import Replan
+from scheduling import Replan, StaleContext
 
 MAX_PENDING_GESTURES=4
 
@@ -37,18 +37,29 @@ class Buffer:
             getattr(self.s,'cycle_frame',0),getattr(self.s,'mismatch_frame',0))
 
     def newer_move(self,v,i,a):
+        from rolling import no_wait,only_moves
         s=self.s
         if not (a['action']=='move' and getattr(s,'skydive_input',False)
                 and os.getenv('SKYDIVE_REQUEST_OVERLAP')=='1' and os.getenv('SKYDIVE_NEWER_MOVE')=='1'
-                and not v.count and v.boundary==v.prior and len(s.history)==v.prior+1
+                and not v.count and len(s.history)>v.prior
+                and (v.boundary==v.prior or no_wait() and only_moves(s,s.history[v.boundary:v.prior]))
                 and not s.held and not s.held_keys and not self.stale_dsl(v)):
             return False
-        row=s.history[-1]
-        if (row['action']['action']!='move' or row['status'] not in ('ACK','in flight','queued')
-                or row.get('continuation') or row.get('code')=='user_input'):
-            return False
-        previous=next((p for p in reversed(s.proposals.rows) if p.get('input_step')==row['step']),None)
-        return bool(previous and previous['turn']<i and previous['frame']<v.source)
+        skipped=('superseded',) if no_wait() else ()
+        inputs=(p for p in reversed(s.proposals.rows) if 'input_step' in p)
+        for index in range(len(s.history)-1,v.prior-1,-1):
+            row=s.history[index]
+            if (row['action']['action']!='move' or row['status'] not in ('ACK','in flight','queued')+skipped
+                    or row.get('continuation') or row.get('code')=='user_input'):
+                return False
+            source=next(inputs,None)
+            if not (source and source['input_step']==row['step'] and source['turn']<i
+                    and source.get('frame') is not None and source['frame']<v.source):
+                return False
+            # A pending chain must propagate failure through each immediate successor.
+            if index>v.prior and s.history[index-1]['status'] not in ('ACK',)+skipped and not row.get('requires_previous_ack'):
+                return False
+        return True
 
     def update(self,v,i,plan):
         s=self.s
@@ -74,39 +85,51 @@ class Buffer:
             await self.s.received.wait()
 
     def submit(self,v,i,a):
+        from rolling import no_wait
         s=self.s
-        if self.owner is not None and self.owner!=i:
+        # A move decided on a newer screen does not wait for the older reply to end.
+        takeover=(no_wait() and self.owner is not None and self.owner<i and not self.pressed
+                  and self.newer_move(v,i,a))
+        if takeover:s.log('move_takeover',turn=i,owner=self.owner)
+        if self.owner is not None and self.owner!=i and not takeover:
             raise Replan('another response is streaming an input sequence')
         if self.full(i,a):
             raise Replan('observe queued gestures before extending this sequence')
         # A rejected repetition did not change the screen. Check alternative inputs normally.
         if a['action']!='release' and self.stale_dsl(v) and (a['action'] in ('done','blocked') or v.source<getattr(s,'mismatch_frame',0)):
             s.log('obsolete',turn=i,frame=v.source,reason='stale_dsl',action=a)
-            raise Replan('review current evidence before further input')
+            raise StaleContext('review current evidence before further input')
         if v.source<getattr(s,'mismatch_frame',0) and a['action'] in ('done','blocked'):
             s.log('obsolete',turn=i,frame=v.source,reason='effect_mismatch',action=a)
-            raise Replan('review the latest evidence before terminating')
+            raise StaleContext('review the latest evidence before terminating')
         changed=len(s.history)!=v.prior+v.count
         if i<self.last or s.stop or (changed and not self.newer_move(v,i,a)):
             s.log('obsolete',turn=i,revision=v.prior,current=len(s.history),action=a)
-            raise Replan('a newer proposal or execution has changed the plan')
+            error=Replan if s.stop else StaleContext
+            raise error('a newer proposal or execution has changed the plan')
         self.last=i
         for key in ('source','source_view','boundary','prior','count','decision','criteria','intent_source','request_attempt'):
             setattr(s,key,getattr(v,key))
         s.detail=v.detail
         s.protocol_error=None
         if changed:
-            # Include the intervening move in dependency checks. Keep v.prior frozen
+            # Include all intervening moves in dependency checks. Keep v.prior frozen
             # so a following click or drag cannot inherit this exception.
             s.prior=len(s.history)
             a=dict(a,independent=True)
         s.accept(i,a)
         if changed:
-            previous=s.history[v.prior]
-            if previous['status']!='ACK':
+            previous=s.history[-2]
+            # Only retire a lone unstarted move after its replacement passed accept().
+            if (previous['status']=='queued' and previous['step']==s.finished+1
+                    and not previous.get('requires_previous_ack') and not getattr(s,'command_hold',None)
+                    and os.getenv('SKYDIVE_REPLACE_QUEUED_MOVE')=='1'):
+                previous['status']='superseded'
+                s.log('superseded',step=previous['step'],reason='newer_move',replacement=len(s.history))
+            elif previous['status']!='ACK':
                 s.history[-1]['requires_previous_ack']=True
             s.log('newer_move',turn=i,frame=v.source,previous_step=previous['step'],
-                  previous_status=previous['status'],step=len(s.history))
+                  previous_status=previous['status'],step=len(s.history),intervening=len(s.history)-1-v.prior)
         if getattr(v,'parallel_dsl',False) and a['action'] not in ('done','blocked'):
             self.owner=i
             if a['action'] in ('down','up'):self.pressed=a['action']=='down'

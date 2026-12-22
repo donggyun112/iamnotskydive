@@ -1,8 +1,8 @@
 <!doctype html><html lang="ko"><meta charset="utf-8"><title>Qwen 4 · 격리된 실행 화면</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#10191f;color:#e3eef2;font:15px system-ui}main{margin:auto;width:min(94vw,83vh,960px)}header,footer{display:flex;align-items:center;gap:14px;height:7vh}b{color:#68f1df}span{margin-left:auto;font-variant-numeric:tabular-nums}section{position:relative;aspect-ratio:1;background:#202e37}img,canvas{width:100%;height:100%;position:absolute}button{background:#c8f8ee;color:#0d292b;border:0;border-radius:8px;padding:8px 15px;font-weight:bold;cursor:pointer}input{flex:1;accent-color:#55dfcc}small{color:#ffc461}
+*{box-sizing:border-box}body{margin:0;background:#10191f;color:#e3eef2;font:15px system-ui}main{margin:auto;width:min(94vw,calc(83vh*1376/890),1376px)}header,footer{display:flex;align-items:center;gap:14px;height:7vh}b{color:#68f1df}span{margin-left:auto;font-variant-numeric:tabular-nums}section{position:relative;aspect-ratio:1376/890;background:#202e37}img,canvas{width:100%;height:100%;position:absolute}button{background:#c8f8ee;color:#0d292b;border:0;border-radius:8px;padding:8px 15px;font-weight:bold;cursor:pointer}input{flex:1;accent-color:#55dfcc}small{color:#ffc461}
 </style>
-<main><header><b id="state">실시간</b> 격리 화면 · 보기 전용 <small>● 누름</small><span id="info"></span></header><section><img id="screenShot"><canvas id="ink" width="1000" height="1000"></canvas></section><footer><button id="again">다시 보기</button><input type="range" id="seek" min="0" value="0"><span id="elapsed"></span></footer></main>
+<main><header><b id="state">실시간</b> 격리 화면 · 보기 전용 <small>● 누름</small><span id="info"></span></header><section><img id="screenShot"><canvas id="ink" width="1376" height="890"></canvas></section><footer><button id="again">다시 보기</button><input type="range" id="seek" min="0" value="0"><span id="elapsed"></span></footer></main>
 <script>
 const g=ink.getContext('2d'),events=[],frames=[]
 let live=true,playing=false,base=0,total=0,lastSrc='',nowMs=0
@@ -10,7 +10,7 @@ function draw(t){
  nowMs=t;seek.value=t;elapsed.textContent=(t/1000).toFixed(1)+'초'
  const f=frames.findLast(f=>f[0]<=t)||frames[0]
  if(f&&lastSrc!==f[1])screenShot.src=lastSrc=f[1]
- const a=events.filter(e=>e.t<=t),p=a.at(-1);g.clearRect(0,0,1000,1000);if(!p)return
+ const a=events.filter(e=>e.t<=t),p=a.at(-1);g.clearRect(0,0,ink.width,ink.height);if(!p)return
  const clicks=a.filter(e=>e.kind==='mousedown')
  info.textContent='('+p.x+', '+p.y+')　누름 '+clicks.length+'회'
  const tail=a.filter(e=>e.t>=p.t-12000)

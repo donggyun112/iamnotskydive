@@ -12,6 +12,19 @@ def compose(contract):
     if os.getenv('INPUT_CONTRACT')=='skydive':
         # The remaining sections describe the legacy schema and normalized coordinates.
         policy=policy.partition('## Read the timeline')[0].strip()
+        if os.getenv('QWEN_E')=='1':
+            motion=(POLICY.parents[2]/'qwen_motion.md').read_text(encoding='utf-8')
+            policy+='\n\n'+motion.partition('Keep observation.visible')[0].strip()
+            policy+="""
+
+Locate each control in the latest screenshot and aim at its center. Distinguish the
+active work area from the rest of the screen. Keep gestures within the target region.
+Send one complete gesture, then end your response to see the result. If the UI is
+still updating, request another observation with an empty response.
+For example, a click at an illustrative location takes two separate lines:
+{"action":"move","x":120,"y":80}
+{"action":"click"}
+Choose coordinates from the screenshot. Put a real newline after each object."""
     system = contract + '\n\n' + policy
     return system, sha256(system.encode('utf-8')).hexdigest()
 

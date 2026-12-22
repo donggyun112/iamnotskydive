@@ -1,4 +1,4 @@
-from scheduling import Replan
+from scheduling import Replan, StaleContext
 import json,time,os
 from conversation import encode,fingerprint
 
@@ -57,6 +57,15 @@ class Decoder:
     def finish(self):
         if self.pending.strip() not in ('','```'):raise ValueError('incomplete command')
 
+def repeated_cycle(actions):
+    # Match three full cycles, ending outside a press/release gesture.
+    for size in range(2,min(8,len(actions)//3)+1):
+        block=actions[-size:]
+        if actions[-3*size:]==block*3:
+            if block[-1]['action']!='release' and any(a['action'] in ('hold','button_down') for a in block):
+                continue
+            return size
+
 async def post(self,endpoint,body,step):
     sent=None
     async def trace(name,info):
@@ -84,6 +93,11 @@ async def post(self,endpoint,body,step):
         schema=body.get('response_format',{}).get('json_schema',{}).get('schema',{})
         parser=Stream(allow_empty=compact,decision_first=compact and schema.get('required')==['decision','observation'])
     else:parser=Decoder()
+    check_drags=dsl and parser.skydive and os.getenv('QWEN_DSL')=='1'
+    check_cycles=dsl and parser.skydive and os.getenv('QWEN_JSON')=='1'
+    recent=[]
+    boundary=drags=0
+    last_drag=None
     self.s.request_attempt=self.attempt
     invalid=None;raw='';usage={};provider=None;done=False;draining=False
     if hasattr(self,'gateway_http'):
@@ -95,15 +109,25 @@ async def post(self,endpoint,body,step):
             digest=fingerprint(body)))
         self.s.log('control',attempt=self.attempt,bytes=len(outgoing),digest=fingerprint(body),
                    images=outgoing.count(b'data:image/'))
-    else:
+    elif not hasattr(self,'socket'):
         client=self.http
         outgoing=encode(body)
-    async with client.stream('POST',endpoint,content=outgoing,headers={'content-type':'application/json'},extensions={'trace':trace}) as response:
+    if hasattr(self,'socket'):
+        transport=self.socket.stream(body,step)
+    else:
+        transport=client.stream('POST',endpoint,content=outgoing,headers={'content-type':'application/json'},extensions={'trace':trace})
+    async with transport as response:
+        if hasattr(self,'socket'):await trace('ws.send_request_body.complete',{})
+        self.s.log('response_headers',step=step,attempt=self.attempt,status=response.status_code)
+        first_data=True
         if response.is_error:
             await response.aread()
         response.raise_for_status()
         async for line in response.aiter_lines():
             if not line.startswith('data:'):continue
+            if first_data:
+                self.s.log('first_sse',step=step,attempt=self.attempt)
+                first_data=False
             data=line[5:].strip()
             if data=='[DONE]':
                 done=True
@@ -115,6 +139,12 @@ async def post(self,endpoint,body,step):
             for choice in event.get('choices',[]):
                 delta=choice.get('delta',{}).get('content')
                 flush=dsl and choice.get('finish_reason')=='stop'
+                if dsl and ((flush and not stopped) or (delta and '\n' in delta)):
+                    if getattr(self,'line_deadline',None) is not None:
+                        self.line_deadline.reschedule(None)
+                        self.line_deadline=None
+                    self.s.log('line_boundary',step=step,attempt=self.attempt,
+                               source='newline' if delta and '\n' in delta else 'stop')
                 if not delta and not flush:continue
                 if delta:
                     if not raw:self.s.log('first_delta',step=step,attempt=self.attempt)
@@ -149,6 +179,7 @@ async def post(self,endpoint,body,step):
                                 pending_completion=act
                                 continue
                             self.s.observe_goal(step,act)
+                            if dsl and parser.hybrid:continue
                             accepted.insert(0,act if getattr(self.s,"decision_history",False) else self.s.decision.model_dump())
                             continue
                         direct=dsl or getattr(getattr(self,'chat',None),'direct',False)
@@ -173,8 +204,31 @@ async def post(self,endpoint,body,step):
                         if len(history)>before:
                             history[before]['command']=parser.source_line
                         accepted.append(act)
+                        if check_cycles:
+                            recent=recent[-23:]+[physical]
+                            if period:=repeated_cycle(recent):
+                                if parser.pending:raw=raw.removesuffix(parser.pending)
+                                self.s.log('repeat_cycle',step=step,period=period,accepted=len(accepted))
+                                return dict(reply(),repeat_cycle=period),sent,time.monotonic()
+                        if check_drags and act['action']=='release':
+                            batch=accepted[boundary:]
+                            boundary=len(accepted)
+                            if not any(a['action']=='button_down' for a in batch):
+                                last_drag=None
+                                continue
+                            drags+=1
+                            if batch==last_drag or drags>=4:
+                                # One delta can contain commands beyond this release.
+                                if parser.pending:raw=raw.removesuffix(parser.pending)
+                                self.s.log('drag_checkpoint',step=step,drags=drags,repeated=batch==last_drag)
+                                if parser.plan is not None:self.s.future=parser.plan
+                                return reply(),sent,time.monotonic()
+                            last_drag=batch
                 except Replan as exc:
                     if dsl:
+                        # Buffer and overlap checks run before Session.accept records a proposal.
+                        if isinstance(exc,StaleContext) and getattr(self.s,'skydive_input',False):
+                            self.s.proposals.add(self.s,step,act,'skipped',str(exc),code='stale_context')
                         # Later pointer lines depend on the rejected command. Do not hold the stream open.
                         self.s.log('dsl_interrupted',step=step,attempt=self.attempt,reason=str(exc))
                         if parser.plan is not None:self.s.future=parser.plan
@@ -204,9 +258,10 @@ async def post(self,endpoint,body,step):
             if dsl and terminal and terminal['action']=='done':
                 if getattr(self,'before_input',None):
                     raise Replan('completion needs a post-input observation')
-                proof=terminal['intent']
-                self.s.observe_goal(step,dict(action='observe',visible=proof,
-                    criteria=[dict(name=self.s.goal,state='met',evidence=proof)]))
+                if not parser.hybrid:
+                    proof=terminal['intent']
+                    self.s.observe_goal(step,dict(action='observe',visible=proof,
+                        criteria=[dict(name=self.s.goal,state='met',evidence=proof)]))
             if pending_completion is not None:
                 if not terminal or terminal['action']!='done':
                     raise ValueError('reuse criterion_names verbatim in order')
@@ -224,7 +279,7 @@ async def post(self,endpoint,body,step):
         self.s.log('observe_only',step=step)
     if not accepted and not invalid and not draining:
         if not dsl:invalid='Expected executable JSON command.'
-        elif parser.skydive and stopped and not raw.strip():
+        elif parser.skydive and stopped and (not raw.strip() or parser.observed):
             self.s.log('observe_only',step=step)
         elif not parser.wait and parser.plan is None:invalid='Expected DSL input.'
     if invalid:

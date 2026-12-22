@@ -1,0 +1,22 @@
+--- a/code/watch.py
++++ b/code/watch.py
+@@ -34,2 +34,4 @@
+         self.frames=deque(maxlen=90);self.timeline=Timeline(out)
++        from qwen_frames import QwenFrames
++        self.action_window=QwenFrames()
+         self.timeline.all_frames=os.getenv('ALL_FRAMES')=='1'
+@@ -159,2 +161,3 @@
+             self.frames.append(frame)
++            self.action_window.observe(frame)
+             if self.reactive:self.feedback.observe(self,frame)
+@@ -336,2 +339,3 @@
+     def enqueue(self,act):
++        self.action_window.begin(time.monotonic())
+         n=len(self.history)+1
+--- a/code/rolling.py
++++ b/code/rolling.py
+@@ -36,2 +36,4 @@
+         body=c.chat.prepare(i,state)
++        frames=s.action_window.attach(body['messages'][-1],f,s.started,f.finished<len(s.history))
++        s.log('visual_context',step=i,frames=frames)
+         (s.out/f'input-{i}.json').write_text(json.dumps(body['messages'][-1]['content'][0]['text'],ensure_ascii=False))

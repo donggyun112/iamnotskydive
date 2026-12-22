@@ -7,6 +7,7 @@ from temporal import Timeline
 from scheduling import dependency, Replan
 import asyncio as aio, base64, json, sys, time, re
 from pathlib import Path
+from datetime import datetime, timezone
 from collections import deque
 from playwright.async_api import async_playwright, Error as PlaywrightError
 from operate import ORIGIN
@@ -25,12 +26,27 @@ SYS+=FAST_CONTRACT if os.getenv('DIRECT_COMMANDS')=='1' else CONTRACT
 
 def compact(obs):return obs
 
-def pointer_image(jpg,point):
+# The browser viewport, sent as is after inspect, and the smaller copy sent otherwise.
+SCREEN=(1376,890)
+VIEW=(1024,660)
+
+def view_size(screen):
+    return tuple(round(s*v/n) for s,v,n in zip(screen,VIEW,SCREEN))
+
+def shrink(jpg,size):
+    import cv2 as cv
+    from temporal import decode
+    image=cv.resize(decode(jpg),size,interpolation=cv.INTER_AREA)
+    return cv.imencode('.jpg',image,[cv.IMWRITE_JPEG_QUALITY,95])[1].tobytes()
+
+def pointer_image(jpg,point,size=None):
     """Draw only on the model copy. Keep native pixels for change detection."""
     import cv2 as cv
     import numpy as np
     from temporal import decode
     image=decode(jpg)
+    if size and image.shape[:2]!=size[::-1]:
+        image=cv.resize(image,size,interpolation=cv.INTER_AREA)
     tip=np.array(point,dtype=np.int32)
     arrow=tip+np.array([(0,0),(0,16),(4,12),(8,19),(11,17),(7,10),(13,10)],np.int32)
     cv.polylines(image,[arrow],True,(255,255,255),3,cv.LINE_AA)
@@ -93,7 +109,7 @@ class Session:
         self.reported_inputs=0
         self.proposals=Proposals()
         self.history=[];self.queue=aio.Queue();self.changed=aio.Event()
-        self.saved=aio.Event();self.files=[];self.downloads=0;self.cursor=(640,425);self.screen=(1280,850)
+        self.saved=aio.Event();self.files=[];self.downloads=0;self.cursor=tuple(v//2 for v in SCREEN);self.screen=SCREEN
         self.held_buttons=set()
         self.held_keys={}
         self.release_lock=aio.Lock()
@@ -101,7 +117,10 @@ class Session:
     compact=staticmethod(compact)
     def snapshot(self,step,state,frame):
         if getattr(self,'skydive_input',False):
-            self.image_size=tuple(int(v*1.5) for v in self.screen) if getattr(frame,'full_jpg',None) else self.screen
+            state['current_utc']=datetime.now(timezone.utc).isoformat(timespec='milliseconds')
+            if hasattr(frame,'browser_capture_rtt_ms'):
+                state['browser_capture_rtt_ms']=frame.browser_capture_rtt_ms
+            self.image_size=self.screen if getattr(frame,'full_jpg',None) else view_size(self.screen)
             latest=state['latest']
             cursor=getattr(frame,'native_cursor',None)
             if cursor is None:cursor=[v*d/1000 for v,d in zip(latest['cursor'],self.screen)]
@@ -158,7 +177,9 @@ class Session:
         path.write_text(json.dumps(state,ensure_ascii=False))
         jpg=getattr(frame,'full_jpg',None) or base64.b64decode(frame.pic)
         if getattr(self,'skydive_input',False) and hasattr(frame,'native_cursor'):
-            jpg=pointer_image(jpg,state['latest']['cursor'])
+            jpg=pointer_image(jpg,state['latest']['cursor'],self.image_size)
+        elif hasattr(frame,'native_cursor') and not getattr(frame,'full_jpg',None):
+            jpg=shrink(jpg,view_size(self.screen))  # These modes use 0..1000 coordinates.
         (self.out/f'frame-{frame.n}.jpg').write_bytes(jpg)
 
     def log(self,event,**data):
@@ -232,11 +253,11 @@ class Session:
         send=self.capture_session.send
         view=(await send('Page.getLayoutMetrics'))['cssVisualViewport']
         w,h=self.screen
-        clip=dict(x=view['pageX'],y=view['pageY'],width=w,height=h,scale=1.5)
+        clip=dict(x=view['pageX'],y=view['pageY'],width=w,height=h,scale=1)
         data=await send('Page.captureScreenshot',dict(format='jpeg',quality=95,clip=clip,captureBeyondViewport=False))
         full=base64.b64decode(data['data'])
         image=decode(full)
-        if image is None or image.shape[:2]!=(h*1.5,w*1.5):raise ValueError('unexpected detail dimensions')
+        if image is None or image.shape[1::-1]!=tuple(self.screen):raise ValueError('unexpected detail dimensions')
         return full
 
     async def observe(self):
@@ -250,7 +271,9 @@ class Session:
             full=None
             detail=self.high_res_requested and finished==len(self.history)
             # Compare only native captures. Resampling a detail image creates false changes.
+            capture_sent=time.monotonic()
             jpg=await self.p.screenshot(type='jpeg',quality=78,timeout=4000)
+            capture_rtt_ms=round((time.monotonic()-capture_sent)*1000,3)
             if detail:
                 self.high_res_requested=False
                 try:
@@ -266,6 +289,7 @@ class Session:
             delta=self.timeline.publish(item)
             frame=SimpleNamespace(n=n,delta=delta,finished=finished,at=at,obs=check,pic=base64.b64encode(jpg).decode())
             frame.native_cursor=native_cursor
+            frame.browser_capture_rtt_ms=capture_rtt_ms
             if full is not None:frame.full_jpg=full
             previous=len(self.effects.changes)
             self.effects.update(frame,self.history)
@@ -320,7 +344,13 @@ class Session:
                         and act['action']!='release'):
                     record['status']='superseded'
                     self.log('superseded',step=record['step'])
-                if record['status']!='superseded':
+                guard=getattr(self,'command_hold',None)
+                hold=await guard(self.p,act) if guard and record['status']!='superseded' else None
+                check_input(record)
+                if hold:
+                    record['status']='withheld: '+hold
+                    self.log('command_withheld',step=record['step'],reason=hold)
+                elif record['status']!='superseded':
                     if self.frames:self.effects.begin(record['step'],self.frames[-1])
                     if self.reactive and self.frames:self.feedback.begin(self,act)
                     await send(self,act,record,ready)
@@ -562,7 +592,7 @@ async def run(pw,name,setup=None):
     out=Path(name);out.mkdir(mode=0o700)
     from isolated_browser import worker_browser, open_viewer
     b=await worker_browser(pw)
-    size=dict(width=1000,height=1000) if os.getenv('UNIT_VIEW')=='1' else dict(width=1280,height=850)
+    size=dict(zip(('width','height'),SCREEN))
     ctx=await b.new_context(record_video_dir=out/'video',record_video_size=size,viewport=size,service_workers='block',accept_downloads=True)
     class Response:
         def __init__(self,request):self.request=request
@@ -634,6 +664,12 @@ async def run(pw,name,setup=None):
             await s.relay.aclose()
             raise
         s.channel.gateway_http=httpx.AsyncClient(transport=s.relay,base_url='http://local.invalid/')
+    if os.getenv('TERRA_WS')=='1':
+        if os.getenv('LIVE_GATEWAY')=='1':raise ValueError('TERRA_WS and LIVE_GATEWAY are exclusive')
+        from terra_ws import Socket
+        socket=Socket()
+        await socket.open(s)
+        s.channel.socket=socket
     if viewer:
         origin=await p.evaluate('performance.now()')-(time.monotonic()-s.started)*1000
         s.log('browser_epoch',ms=origin)
@@ -695,6 +731,7 @@ async def run(pw,name,setup=None):
         await ctx.close()
         (await video.path()).rename(out/'screen.webm')
         await b.close();s.logfile.close()
+        if os.getenv('TERRA_WS')=='1':await s.channel.socket.close()
         await s.channel.close()
         if viewer:
             try:

@@ -1,4 +1,15 @@
-<!doctype html><style>body{margin:0;background:#0b152a}canvas{display:block}</style><canvas width="1000" height="1000"></canvas><script>
+<!doctype html><style>
+body{margin:0;background:#0b152a;color:white;font-family:monospace}
+canvas{display:block}
+#intro{position:absolute;inset:0 auto auto 0;width:1000px;height:1000px;text-align:center;background:radial-gradient(circle at center,#152d47,#0b152a 70%)}
+h1{font-size:112px;letter-spacing:12px;margin:265px 0 0}
+p{font-size:26px;letter-spacing:4px;color:#adc6da;margin:8px 0 64px}
+button{border:0;border-radius:16px;background:#52ebcb;color:#0b152a;font:bold 36px monospace;padding:28px 64px;cursor:pointer}
+button:hover{background:#96ffe6}
+</style>
+<canvas width="1000" height="1000"></canvas>
+<div id="intro"><h1>PONG</h1><p>8 SERVES</p><button type="button">▶ START GAME</button></div>
+<script>
 const c=document.querySelector('canvas').getContext('2d')
 const serves=[[500,-315],[360,410],[750,480],[600,-700],[420,480],[280,-530],[660,-330],[460,340]]
 let pad=500,start,score=0,last=-1,mirror=false,hit=false
@@ -20,5 +31,12 @@ function draw(t){
  }
  requestAnimationFrame(draw)
 }
-window.begin=m=>{mirror=m;start=performance.now();requestAnimationFrame(draw)}
+window.begin=m=>{
+ if(start!==undefined)return
+ document.querySelector('#intro').remove()
+ mirror=m;start=performance.now()
+ console.debug('pong-start')
+ requestAnimationFrame(draw)
+}
+document.querySelector('button').onclick=()=>begin(false)
 </script>

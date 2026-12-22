@@ -1,5 +1,7 @@
 """Frame-indexed keyframes and reversible deltas on decoded browser screenshots."""
 import json
+import base64
+from functools import lru_cache
 import zlib
 import cv2 as cv
 import numpy as np
@@ -28,6 +30,54 @@ def pointer_motion(mask, before, current, after):
 
 def decode(blob):
     return cv.imdecode(np.frombuffer(blob,np.uint8),cv.IMREAD_COLOR)
+
+@lru_cache(maxsize=128)
+def history_patch(before, current):
+    """Return a lossless replacement rectangle, or None for a new full frame."""
+    if not all(url.startswith('data:image/') and ';base64,' in url for url in (before,current)):
+        return None
+    old, new = (decode(base64.b64decode(url.split(',',1)[1])) for url in (before,current))
+    if old is None or new is None or old.shape != new.shape:
+        return None
+    b,g,r = cv.split(cv.absdiff(old,new))
+    x,y,w,h = cv.boundingRect(cv.bitwise_or(cv.bitwise_or(b,g),r))
+    if not w or w*h >= new.shape[0]*new.shape[1]//2:
+        return None
+    ok, data = cv.imencode('.png',new[y:y+h,x:x+w])
+    if not ok or data.size*4//3+128 >= len(current):
+        return None
+    return (x,y,w,h), 'data:image/png;base64,'+base64.b64encode(data).decode()
+
+def compact_history(messages):
+    """Only transform historical user images. Keep stored turns intact."""
+    result=[]
+    previous=None
+    depth=0
+    for message in messages:
+        if message['role']!='user':
+            result.append(message)
+            continue
+        parts=[]
+        for part in message['content']:
+            if part['type']!='image_url':
+                parts.append(part)
+                continue
+            url=part['image_url']['url']
+            if url==previous:
+                parts.append(dict(type='text',text='Same pixels as preceding observation.'))
+                continue
+            patch=history_patch(previous,url) if previous and depth<7 else None
+            previous=url
+            if patch is None:
+                depth=0
+                parts.append(part)
+                continue
+            depth+=1
+            box,crop=patch
+            parts.append(dict(type='text',text=f'Patch on preceding image, top-left x,y,width,height={box} px. Rest unchanged.'))
+            parts.append(dict(part,image_url=dict(part['image_url'],url=crop)))
+        result.append(dict(message,content=parts))
+    return result
 
 def restore(folder,n):
     """Reconstruct any capture from the nearest keyframe and its XOR chain."""

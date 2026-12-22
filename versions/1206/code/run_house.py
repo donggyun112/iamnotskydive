@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 os.environ.update(REACTIVE='1', STEERING='1', LOOKAHEAD='0', INTEGRATED='1',
-                  MOTION_FILTER='1', UNIT_VIEW='1', SHOW='1', SHOW_TRAIL='1',
+                  MOTION_FILTER='1', SHOW='1', SHOW_TRAIL='1',
                   KEEP_OPEN='1')
 import watch
 from goals import goals

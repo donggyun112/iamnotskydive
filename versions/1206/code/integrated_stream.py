@@ -224,42 +224,58 @@ def prepare(chat,user,state,*,observations=None):
         meta=dsl_input(meta)
     user['content'][0]['text']=encode(meta).decode()
     if state.get('parallel_dsl'):
-        jsonl=os.getenv('COMMAND_JSONL')=='1'
+        jsonl=os.getenv('COMMAND_JSONL')=='1' or os.getenv('QWEN_JSON')=='1'
         instruction=('JSONL only. One action object per line. For tracking send move alone. Include prediction on other physical inputs. For verified completion send done with evidence alone.' if jsonl else
                      'DSL only. For real-time tracking output ONLY moveX,Y with actual numbers. Otherwise use expect CHANGE | UNCHANGED and a command (key NAME, click X,Y, drag X,Y X,Y EFFECT etc.) together. For verified completion output done EVIDENCE alone.')
         if skydive:
-            from parallel_dsl import OUTPUT_RULE
-            instruction=OUTPUT_RULE+' Use current image pixels. Click with click alone at the cursor. Use done only with visible proof of full completion. Holds persist until release or interruption.'
+            from parallel_dsl import output_rule,hybrid_mode
+            instruction=output_rule()+' Use current image pixels. Click with click alone at the cursor. Use done only with visible proof of full completion. Holds persist until release or interruption.'
         if not skydive and state.get('motion_cues'):
             instruction+=' motion_cues are approximate visible feature positions and velocities [dx,dy] per second, positive right/down. Match by position. Predict where the target will be when it reaches the control, allowing for direction changes.'
             instruction+=' Output only the move when tracking.'
-        if state.get('previous_plan_only') or state.get('previous_format_error'):
+        hybrid=skydive and hybrid_mode()
+        if not hybrid and (state.get('previous_plan_only') or state.get('previous_format_error')):
             instruction+=' Output only commands or an empty response.' if skydive else ' Skip plan. Send an actionable command or inspect alone. Never combine a status with expect.'
         if state.get('previous_format_error'):
-            instruction+=' Last response stopped at a format error. Check already delivered inputs. Resume with valid '+('JSONL' if jsonl else 'DSL')+' only, no commentary.'
+            instruction+=' Last response stopped at a format error. Check already delivered inputs.'
+            if hybrid:
+                instruction+=' Start again with one valid JSON observation line. Put any DSL commands on following lines, with no commentary.'
+            else:
+                instruction+=' Resume with valid '+('JSONL' if jsonl else 'DSL')+' only, no commentary.'
         if not skydive and state.get('inputs_unfinished_at_capture'):
             instruction+=' The final input is finishing. Plan ahead: send the next independent pointer command on a stable target now. It runs only after the pending step succeeds. Never repeat that step. Use wait alone only if its result determines the next action.'
         if state.get('detail_request'):
             instruction+=' Use the full screenshot for coordinates. Avoid repeating an unchanged selection. Act on the current selection if correct.'
         if state.get('user_input'):
             instruction+=' User input may have interrupted a command after partial execution. Check the newest screen, results and intent before retrying. Continue only unaffected work.'
+        elif skydive and 'pending_now' in meta:
+            if meta.get('withheld_inputs'):
+                instruction+=' Only the listed withheld proposals were skipped. Reassess their targets on the latest screen before deciding what to do.'
+            if meta['pending_at_capture'] or meta['pending_now']:
+                instruction+=' The screenshot may predate input effects. Avoid duplicating pending actions. Wait for new evidence if needed.'
+            else:
+                instruction+=' No input is pending. Check the latest screen. If work remains and a safe next step is clear, act on it now. If detail is unclear, use inspect. An empty reply is fine while awaiting a visible change.'
         elif state.get('withheld_inputs'):
             instruction+=' withheld_inputs did not execute. Do not retry those targets or nearby variants. Choose a different method from the current screen. If unsure, inspect the affected area.'
             if state['withheld_inputs'][-1]['count']>=2:
                 instruction+=' Stop the repeated sequence. Send one different action and check its effect next turn.'
+        if skydive and MODEL=='openai/gpt-6.1-terra':
+            instruction+=' End every command, including the last, with a real newline. Empty replies remain allowed.'
         user['content'].append(dict(type='text',text=instruction))
         return dict(model=MODEL,provider=dict(order=[PROVIDER],allow_fallbacks=False),
                     session_id=chat.data['session_id'],messages=prefix+[user],temperature=0.3,
                     reasoning={'enabled':False})
     instruction='Use the latest screen to compare the intended effect with the visible result. State the active mode only if visible. Keep a continuous gesture together. If an outcome is uncertain, inspect it before issuing dependent actions.'
     if facts:
-        from visual_geometry import regions,nearby_edges
-        from temporal import decode
-        import base64
-        photo=next(c for c in reversed(user['content']) if c['type']=='image_url')
-        image=decode(base64.b64decode(photo['image_url']['url'].split(',',1)[1]))
-        boxes=regions(image)
-        gaps=nearby_edges(image,state['history'])
+        boxes=gaps=None
+        if os.getenv('QWEN_NO_GEOMETRY')!='1':
+            from visual_geometry import regions,nearby_edges
+            from temporal import decode
+            import base64
+            photo=next(c for c in reversed(user['content']) if c['type']=='image_url')
+            image=decode(base64.b64decode(photo['image_url']['url'].split(',',1)[1]))
+            boxes=regions(image)
+            gaps=nearby_edges(image,state['history'])
         if gaps:
             instruction+=' Nearby separate edges measured from changed box corners. Below/above give y at left and right, left/right give x at top and bottom. '+encode(gaps).decode()+'. Check which parts should meet. Close unintended gaps using precise coordinates. Keep intended spacing.'
         instruction+=' When more pixels move closer to the local background color than away, check for accidental removal. Reuse controls verified to work for similar operations. A different active tool alone is not a blocker.'

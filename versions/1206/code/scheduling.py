@@ -3,6 +3,9 @@ from mouse import input_value, xy
 class Replan(ValueError):
     pass
 
+class StaleContext(Replan):
+    """A screen or revision check rejected this proposal before admission."""
+
 def pointer_key(a, screen):
     op = a['action']
     if op=='path':

@@ -18,6 +18,82 @@ from watch import Session
 
 
 class Commands(unittest.TestCase):
+    @patch.dict('os.environ',SKYDIVE_ACCUMULATE_IMAGES='full')
+    def test_image_history_is_append_only(self):
+        from freefall_input import visual_history
+        turns=[]
+        previous=[]
+        for i in range(5):
+            user=dict(role='user',content=[dict(type='image_url',image_url={'url':str(j)}) for j in (2*i,2*i+1)])
+            reply=dict(role='assistant',content='move10,20' if i%2 else '')
+            request=visual_history(turns,user)+[user]
+            self.assertEqual(request[:len(previous)],previous)
+            self.assertEqual(sum(len(m['content']) for m in request if m['role']=='user'),2*(i+1))
+            self.assertEqual([m['content'] for m in request if m['role']=='assistant'],['move10,20']*(i//2))
+            turns.append(dict(user=user,assistant=reply))
+            previous=request
+
+    @patch.dict('os.environ',INPUT_CONTRACT='skydive',PARALLEL_DSL='1',QWEN_JSON='1',QWEN_E='1',QWEN_DSL='0')
+    def test_qwen_e(self):
+        from freefall_input import build
+        from operator_prompt import compose
+        system=compose(compact_contract())[0]
+        self.assertIn('real newline',system)
+        def user(n):
+            return dict(role='user',content=[dict(type='text',text=str(n))])
+        chat=Mock(data=dict(turns=[dict(user=user(n),assistant=dict(role='assistant',content='old')) for n in (1,2)]))
+        chat.observation_message.return_value=user(3)
+        messages=[dict(role='system',content=system),user(3)]
+        with patch('integrated_stream.prepare',return_value=dict(messages=messages)),patch('freefall_input.current',return_value={}):
+            body=build(chat,3,dict(parallel_dsl=True))
+        self.assertEqual(messages[1:],[user(2),user(3)])
+        self.assertEqual([body[k] for k in ('temperature','top_p','top_k','min_p','presence_penalty','repetition_penalty')],[0.7,0.8,20,0,1.5,1])
+        with patch.dict('os.environ',QWEN_E='0'):
+            self.assertNotIn('real newline',compose(compact_contract())[0])
+
+    @patch.dict('os.environ',INPUT_CONTRACT='skydive',PARALLEL_DSL='1',COMMAND_JSONL='0',QWEN_JSON='1')
+    def test_json_uses_terra_instructions_and_actions(self):
+        prompt=compact_contract()
+        with patch.dict('os.environ',QWEN_JSON='0'):
+            terra=compact_contract()
+        for start,end in [('only for a new','no input is pending'),('Use short names',None)]:
+            self.assertIn(terra[terra.index(start):terra.index(end) if end else None],prompt)
+        self.assertNotIn('move<column>',prompt)
+        parser=Lines()
+        for obj,expected in [
+            (dict(action='hold',value='Shift'),dict(action='hold',value='Shift')),
+            (dict(action='drag',button='right'),dict(action='button_down',button='right')),
+            (dict(action='sleep'),dict(action='sleep',ms=32)),
+            (dict(action='sleep',ms=12.5),dict(action='sleep',ms=12.5)),
+            (dict(action='wait',deadline_ms=2500),dict(action='wait_until',deadline_ms=2500)),
+        ]:
+            self.assertEqual(list(parser.feed(json.dumps(obj)+'\n')),[expected])
+        for op,value,verb in [('memo','list','list'),('history','items','items')]:
+            parser=Lines()
+            list(parser.feed(json.dumps(dict(action=op,value=value))+'\n'))
+            self.assertEqual(parser.terminal['verb'],verb)
+
+    @patch.dict('os.environ',INPUT_CONTRACT='skydive',PARALLEL_DSL='1',COMMAND_JSONL='0',QWEN_JSON='1')
+    def test_pixel_json_stream(self):
+        self.assertIn('JSON only',compact_contract())
+        parser=Lines((1376,890))
+        self.assertEqual(list(parser.feed('{"action":"move","x":1200,')),[])
+        self.assertEqual(list(parser.feed('"y":456}\n{"action":"click"}\n')),[
+            dict(action='move',x=1200,y=456,image_size=[1376,890]),dict(action='click')])
+        self.assertEqual([a['action'] for a in parser.feed('{"action":"drag"}\n{"action":"release"}\n')],['button_down','release'])
+        parser.finish()
+        for bad in ['move10,20','{"action":"move","x":1376,"y":0}','{"action":"click","x":0,"y":0}']:
+            with self.assertRaises(ValueError):list(Lines((1376,890)).feed(bad+'\n'))
+
+    @patch.dict('os.environ',INPUT_CONTRACT='skydive',PARALLEL_DSL='1',COMMAND_JSONL='0',
+                QWEN_DSL='1',QWEN_OBSERVE='1',QWEN_BATCH='1')
+    def test_batch_rule_only_for_qwen_hybrid(self):
+        rule='Combine independent actions whose targets are visible in this reply.'
+        self.assertIn(rule,compact_contract())
+        for flag in ('QWEN_DSL','QWEN_OBSERVE','QWEN_BATCH'):
+            with patch.dict('os.environ',{flag:'0'}):
+                self.assertNotIn(rule,compact_contract())
+
     @patch.dict('os.environ',PARALLEL_DSL='1',COMMAND_JSONL='1')
     def test_jsonl_chunked_input_preserves_action_and_prediction(self):
         self.assertIn('JSONL',compact_contract())
@@ -112,6 +188,40 @@ class Commands(unittest.TestCase):
         self.assertEqual(view['future_plan'],[])
         proposals.add(s,4,command('click 100,50'),'queued',step=1)
         self.assertNotIn('withheld_inputs',snapshot())
+
+    @patch.dict('os.environ',INPUT_CONTRACT='skydive',PARALLEL_DSL='1',FREEFALL_INPUT='1',
+                SKYDIVE_EARLY_OBSERVE='1',SKYDIVE_REQUEST_OVERLAP='0',INTEGRATED='1',ROLLING_TRIAL='0')
+    def test_early_observe_scopes_withheld_feedback(self):
+        from conversation import Conversation
+        from proposal_log import Proposals
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp)/'frame-1.jpg').write_bytes(b'image')
+            state=dict(goal='draw',asset=None,history=[],receipts_before_capture=0,feedback_since=1,
+                       fact_history=True,parallel_dsl=True,latest={},latest_frame=1)
+            proposals=Proposals()
+            proposals.add(SimpleNamespace(log=Mock()),1,dict(action='move',x=10,y=20),'withheld','changed')
+            proposals.snapshot(state)
+            def request(**fields):
+                body=Conversation(tmp,CONTRACT,'draw',None).prepare(1,dict(state,**fields))
+                parts=body['messages'][-1]['content']
+                return json.loads(parts[0]['text']),parts[-1]['text']
+            meta,text=request()
+            self.assertEqual(meta['withheld_inputs'][0]['target']['x'],10)
+            self.assertNotIn('Do not retry',text)
+            meta,text=request(feedback_since=2)
+            self.assertNotIn('withheld_inputs',meta)
+            self.assertIn('No input is pending',text)
+            row=dict(step=1,action=dict(action='move'),status='queued')
+            meta,text=request(history=[row],inputs_unfinished_at_capture=[1])
+            self.assertEqual((meta['pending_at_capture'],meta['pending_now']),(1,1))
+            meta,text=request(history=[dict(row,status='ACK',start_ms=3)],inputs_unfinished_at_capture=[1])
+            self.assertEqual((meta['pending_at_capture'],meta['pending_now']),(1,0))
+            self.assertIn('predate',text)
+            self.assertIn('User input may have interrupted',request(user_input=[dict(scope='all')])[1])
+            with patch.dict('os.environ',SKYDIVE_EARLY_OBSERVE='0'):
+                meta,text=request(feedback_since=2)
+                self.assertNotIn('pending_now',meta)
+                self.assertIn('Do not retry',text)
 
     def test_review_rejects_inflight_dsl_without_cancelling_queue(self):
         for signal in ('cycle_frame','mismatch_frame'):
@@ -248,6 +358,75 @@ class Commands(unittest.TestCase):
 
 
 class Transport(unittest.IsolatedAsyncioTestCase):
+    @patch.dict('os.environ',INPUT_CONTRACT='skydive',PARALLEL_DSL='1',INTEGRATED='1',
+                ROLLING_TRIAL='1',FREEFALL_INPUT='1',SKYDIVE_ACCUMULATE_IMAGES='latest',
+                FACT_HISTORY='1',DECISION_HISTORY='1',QWEN_E='0',QWEN_JSON='0')
+    async def test_latest_adds_one_image_after_empty_reply(self):
+        from conversation import Conversation
+        with tempfile.TemporaryDirectory() as tmp:
+            s=Session(None,Path(tmp),'test',None)
+            self.addCleanup(s.logfile.close)
+            s.timeline=SimpleNamespace(committed=5)
+            def capture(n):
+                s.frames.append(SimpleNamespace(n=n,obs={'cursor':[0,0]},finished=0,
+                                                pic='YQ==',at=s.started+n))
+            capture(1)
+            requests=[]
+            class Channel:
+                async def post(channel,endpoint,body,i):
+                    requests.append(body['messages'])
+                    if i==3:s.stop='done'
+                    else:
+                        capture(2*i)
+                        capture(2*i+1)
+                    return dict(choices=[dict(message=dict(content=''))]),0,0
+            s.channel=Channel()
+            s.channel.chat=Conversation(s.out,'system',s.goal,None)
+            await asyncio.wait_for(run(s),1)
+            self.assertIsNone(s.action_window)
+            self.assertEqual([t['metrics']['frame'] for t in s.channel.chat.data['turns']],[1,3,5])
+            for i,msgs in enumerate(requests,1):
+                self.assertEqual(len(msgs),i+1)
+                self.assertEqual(sum(p['type']=='image_url' for p in msgs[-1]['content']),1)
+                if i>1:self.assertEqual(msgs[:-1],requests[i-2])
+
+    @patch.dict('os.environ',INPUT_CONTRACT='skydive',PARALLEL_DSL='1',QWEN_JSON='0',
+                ROLLING_TRIAL='1',SKYDIVE_LINE_TIMEOUT='1',SKYDIVE_REQUEST_OVERLAP='0',FREEFALL_INPUT='1')
+    async def test_line_timeout_skips_partial_and_uses_new_capture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=Session(None,Path(tmp),'test',None)
+            self.addCleanup(s.logfile.close)
+            s.timeline=SimpleNamespace(committed=2)
+            def capture(n):
+                s.frames.append(SimpleNamespace(n=n,obs={'cursor':[0,0]},finished=0,pic=''))
+            capture(1)
+            chat=Mock()
+            chat.prepare.return_value=dict(model='openai/gpt-6.1-terra',messages=[{'content':[{'text':'test'}]}])
+            chat.finish.return_value=(None,{})
+            class Channel:
+                async def post(channel,endpoint,body,i):
+                    if i==1:
+                        capture(2)
+                        channel.line_deadline.reschedule(asyncio.get_running_loop().time())
+                        await asyncio.sleep(0)
+                    s.stop='done'
+                    return {},0,0
+            s.channel=Channel()
+            s.channel.chat=chat
+            await asyncio.wait_for(run(s),1)
+            self.assertEqual([c.args[1]['latest_frame'] for c in chat.prepare.call_args_list],[1,2])
+            self.assertEqual(chat.finish.call_count,1)
+            self.assertFalse(s.history)
+
+    @patch.dict('os.environ',INPUT_CONTRACT='skydive',QWEN_JSON='0')
+    async def test_stream_delimiter_before_stop(self):
+        for suffix,source in [('\n','newline'),('','stop')]:
+            s=await self.run_stream('move20,30'+suffix)
+            s.accept.assert_called_once()
+            s.log.assert_any_call('first_sse',step=1,attempt=1)
+            s.log.assert_any_call('response_headers',step=1,attempt=1,status=200)
+            s.log.assert_any_call('line_boundary',step=1,attempt=1,source=source)
+
     async def test_fast_move_preserves_held_and_timed_motion(self):
         from mouse import send
         for held,ms,steps in [(False,0,1),(True,0,4),(False,20,5)]:
@@ -265,12 +444,12 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ',PARALLEL_DSL='1',FREEFALL_INPUT='1',INTEGRATED='0'):
             async with async_playwright() as pw:
                 browser=await worker_browser(pw)
-                page=await browser.new_page(viewport=dict(width=1000,height=1000))
+                page=await browser.new_page(viewport=dict(width=1376,height=890))
                 await page.set_content('<body style="height:200vh"><button style="position:fixed;top:50%">Test</button>')
                 await page.evaluate('scrollTo(0,200)')
                 s=Session(page,Path(tmp),'test',None)
                 self.addCleanup(s.logfile.close)
-                s.screen=(1000,1000)
+                s.screen=(1376,890)
                 s.visual_control=True
                 sizes=[]
                 chat=Mock()
@@ -293,7 +472,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
                 finally:
                     s.closing_capture=True
                     await capture
-                self.assertEqual(sizes,[(1000,1000),(1500,1500)]*2)
+                self.assertEqual(sizes,[(660,1024),(890,1376)]*2)
                 self.assertTrue(all(f.delta['pixels']==0 for f in s.frames))
                 self.assertEqual(s.timeline.last_major,0)
                 await page.evaluate('document.body.style.background="black"')
@@ -302,7 +481,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
                 s.timeline.publish(s.timeline.append(n,1000,jpg))
                 self.assertEqual(s.timeline.last_major,n)
                 self.assertFalse(s.history)
-                self.assertEqual(await page.evaluate('[innerWidth,innerHeight,scrollY,document.querySelector("button").getBoundingClientRect().top]'),[1000,1000,200,500])
+                self.assertEqual(await page.evaluate('[innerWidth,innerHeight,scrollY,document.querySelector("button").getBoundingClientRect().top]'),[1376,890,200,445])
                 await browser.close()
 
     async def test_done_ends_after_one_request_without_fresh_capture(self):
@@ -377,6 +556,28 @@ class Transport(unittest.IsolatedAsyncioTestCase):
             session=await self.run_stream('click 10,20\nclick 30,40',before=lambda op:check_overlap(s,v,2,op))
             session.accept.assert_not_called()
 
+    async def test_early_observation_keeps_dispatch_barrier(self):
+        from rolling import ready_frame
+        s=SimpleNamespace(history=[dict(action=dict(action=a),status='ACK' if i<2 else 'queued')
+                                   for i,a in enumerate(('sleep','move','sleep','move'))],
+                          frames=[SimpleNamespace(n=10,finished=2)],finished=2,
+                          timeline=SimpleNamespace(last_major=0),changed=asyncio.Event(),log=Mock())
+        self.assertIsNone(ready_frame(s,9,True))
+        self.assertIsNone(ready_frame(s,10,True,early=True))
+        self.assertIs(ready_frame(s,9,True,early=True),s.frames[-1])
+        v=SimpleNamespace(source=10,boundary=2,prior=4)
+        task=asyncio.create_task(check_overlap(s,v,2,'click'))
+        await asyncio.sleep(0)
+        self.assertFalse(task.done())
+        for row in s.history[2:]:row['status']='ACK'
+        s.finished=4
+        s.frames.append(SimpleNamespace(n=11,finished=3))
+        self.assertIsNone(ready_frame(s,10,True,early=True))
+        s.frames.append(SimpleNamespace(n=12,finished=4))
+        s.changed.set()
+        await asyncio.wait_for(task,1)
+        s.log.assert_called_once_with('overlap_ready',turn=2,frame=12)
+
     async def test_wait_for_capture_after_last_receipt(self):
         s=SimpleNamespace(history=[{},{}],finished=2,changed=asyncio.Event(),
                           frames=[SimpleNamespace(n=10,finished=1)])
@@ -393,6 +594,25 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         s.frames.append(SimpleNamespace(n=12,finished=2))
         s.changed.set()
         self.assertEqual((await asyncio.wait_for(task,1)).n,12)
+
+    async def test_qwen_dsl_click_needs_a_capture_after_receipt(self):
+        from rolling import ready_frame
+        s=SimpleNamespace(history=[dict(action=dict(action='click'))],finished=0,
+                          frames=[SimpleNamespace(n=10,finished=0)])
+        with patch.dict('os.environ',QWEN_DSL='0'):
+            self.assertIs(ready_frame(s,9,True),s.frames[-1])
+        with patch.dict('os.environ',QWEN_DSL='1'):
+            self.assertIsNone(ready_frame(s,9,True))
+            s.history[-1]['action']['action']='release'
+            self.assertIsNone(ready_frame(s,9,True))
+            s.history[-1]['action']['action']='move'
+            self.assertIs(ready_frame(s,9,True),s.frames[-1])
+            s.history[-1]['action']['action']='click'
+            s.finished=1
+            s.frames.append(SimpleNamespace(n=11,finished=0))
+            self.assertIsNone(ready_frame(s,9,True))
+            s.frames.append(SimpleNamespace(n=12,finished=1))
+            self.assertIs(ready_frame(s,9,True),s.frames[-1])
 
     async def test_overlap_only_on_final_input(self):
         s=SimpleNamespace(history=[{},{}],finished=0,changed=asyncio.Event(),
@@ -472,8 +692,73 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         with patch.dict('os.environ',PARALLEL_DSL='1',DRAIN_REPLAN='1'):
             async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
                 channel=SimpleNamespace(s=s,http=client,attempt=1,chat=SimpleNamespace(integrated=True),before_input=before)
-                await post(channel,'https://example.invalid/test',dict(messages=[]),1)
+                obj,_,_=await post(channel,'https://example.invalid/test',dict(messages=[]),1)
+                s.stream_text=obj['stream_text']
         return s
+
+    @patch.dict('os.environ',INPUT_CONTRACT='skydive',QWEN_DSL='1',QWEN_INTENT='1',PARALLEL_DSL='1')
+    async def test_qwen_intent_is_history_only(self):
+        self.assertIn('Before each gesture',compact_contract())
+        drag='move1,2\ndrag\nmove3,4\nrelease\n'
+        raw='intent first\n'+drag+'intent second\n'+drag
+        s=await self.run_stream(raw+'click')
+        self.assertEqual(s.stream_text,raw)
+        self.assertEqual(s.accept.call_count,8)
+        self.assertEqual(s.accept.call_args.args[1],dict(action='release'))
+        for flag in ('QWEN_DSL','QWEN_INTENT'):
+            with patch.dict('os.environ',{flag:'0'}):
+                self.assertNotIn('Before each gesture',compact_contract())
+                with self.assertRaises(ValueError):list(Lines().feed(raw))
+
+    @patch.dict('os.environ',INPUT_CONTRACT='skydive',QWEN_DSL='1',QWEN_OBSERVE='1',PARALLEL_DSL='1')
+    async def test_qwen_observation_before_dsl(self):
+        from freefall_input import skydive_input
+        meta=dict(criterion_names=['target'],future_plan=['check'])
+        self.assertEqual(skydive_input(meta)['future_plan'],['check'])
+        header=json.dumps(dict(visible='target',criteria=[dict(name='target',state='met',evidence='visible')],future=[]))
+        parser=Lines()
+        self.assertEqual(list(parser.feed(header[:13])),[])
+        self.assertEqual(list(parser.feed(header[13:]+'\n'))[0]['action'],'observe')
+        s=await self.run_stream(header+'\nmove2,3\nclick')
+        s.observe_goal.assert_called_once()
+        self.assertEqual([c.args[1]['action'] for c in s.accept.call_args_list],['move','click'])
+        s=await self.run_stream(header+'\ndone target visible')
+        s.observe_goal.assert_called_once()
+        self.assertEqual(s.accept.call_args.args[1]['action'],'done')
+        for text in (header,''):
+            s=await self.run_stream(text)
+            s.accept.assert_not_called()
+            s.log.assert_any_call('observe_only',step=1)
+        for text in ('click','{}\nclick','{"future":"bad"}\nclick'):
+            s=await self.run_stream(text)
+            s.accept.assert_not_called()
+            self.assertTrue(s.protocol_error)
+        with patch.dict('os.environ',QWEN_DSL='0'):
+            self.assertNotIn('JSON observation on line 1',compact_contract())
+            self.assertNotIn('future_plan',skydive_input(meta))
+
+    @patch.dict('os.environ',INPUT_CONTRACT='skydive',QWEN_DSL='1',QWEN_OBSERVE='1',QWEN_DECISION='1',PARALLEL_DSL='1')
+    async def test_hybrid_decision(self):
+        def header(choice):
+            return json.dumps(dict(visible='target',criteria=[dict(name='target',state='met',evidence='visible')],
+                                   future=[],decision=choice))
+        self.assertIn('"decision":"act"',compact_contract())
+        s=await self.run_stream(header('act')+'\nmove2,3\nclick')
+        self.assertEqual([c.args[1]['action'] for c in s.accept.call_args_list],['move','click'])
+        self.assertNotIn('decision',s.observe_goal.call_args.args[1])
+        for text in (header('act'),header('act')+'\ndone target',header('observe')+'\nclick',
+                     header('done')+'\nclick',header('unknown')+'\nclick',header(None)):
+            s=await self.run_stream(text)
+            s.accept.assert_not_called()
+            self.assertTrue(s.protocol_error)
+        for text in ('',header('observe')):
+            s=await self.run_stream(text)
+            s.accept.assert_not_called()
+            s.log.assert_any_call('observe_only',step=1)
+        s=await self.run_stream(header('done'))
+        s.accept.assert_called_once_with(1,dict(action='done',intent='target'))
+        with patch.dict('os.environ',QWEN_DSL='0'):
+            self.assertNotIn('"decision":"act"',compact_contract())
 
     async def test_blocked_cannot_end_dsl_session(self):
         self.assertNotIn('blocked',CONTRACT)
@@ -482,11 +767,68 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(s.protocol_error)
         s.observe_goal.assert_not_called()
 
+    @patch.dict('os.environ',INPUT_CONTRACT='skydive',QWEN_DSL='1')
+    async def test_qwen_drag_checkpoint(self):
+        drag='move1,2\ndrag\nmove3,4\nrelease\n'
+        for text,n in [(drag*3,2),(''.join(drag.replace('3,4',f'{x},4') for x in range(5)),4)]:
+            s=await self.run_stream(text+'click')
+            self.assertEqual(s.accept.call_count,4*n)
+            self.assertEqual(s.stream_text,'release\n'.join(text.split('release\n')[:n])+'release\n')
+            self.assertEqual(s.accept.call_args.args[1]['action'],'release')
+            s.log.assert_any_call('drag_checkpoint',step=1,drags=n,repeated=n==2)
+        with patch.dict('os.environ',QWEN_DSL='0'):
+            self.assertEqual((await self.run_stream(drag*5)).accept.call_count,20)
+        self.assertEqual((await self.run_stream('hold shift\nrelease\n'*5)).accept.call_count,10)
+
     async def test_rejected_sequence_stops_stream(self):
         s=await self.run_stream('move20,40\nclick\nmove30,50\ndrag\nmove90,90\nrelease',
                                 error=[None,Replan('target changed')])
         self.assertEqual(s.accept.call_count,2)
         s.log.assert_any_call('dsl_interrupted',step=1,attempt=1,reason='target changed')
+
+    @patch.dict('os.environ',INPUT_CONTRACT='skydive',QWEN_JSON='1')
+    async def test_qwen_json_cycle_closes_stream_without_dispatching_tail(self):
+        block=''.join('{"action":"move","x":470,"y":%d}\n{"action":"sleep","ms":100}\n'%y for y in (180,910))
+        s=await self.run_stream(block*4+'{"action":"click"}')
+        self.assertEqual(s.accept.call_count,12)
+        self.assertEqual(s.stream_text,block*3)
+        s.log.assert_any_call('repeat_cycle',step=1,period=4,accepted=12)
+        s=await self.run_stream(block*2+block.replace('910','911')+'{"action":"click"}')
+        self.assertEqual(s.accept.call_count,13)
+        with patch.dict('os.environ',QWEN_JSON='0'):
+            self.assertEqual((await self.run_stream('move470,180\nsleep100\n'*5)).accept.call_count,10)
+
+    @patch.dict('os.environ',INPUT_CONTRACT='skydive',QWEN_JSON='1',PARALLEL_DSL='1',FREEFALL_INPUT='1')
+    async def test_cycle_replans_from_new_post_receipt_capture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s=Session(None,Path(tmp),'test',None)
+            self.addCleanup(s.logfile.close)
+            s.timeline=SimpleNamespace(committed=4)
+            def capture(n,finished):
+                s.frames.append(SimpleNamespace(n=n,obs={'cursor':[0,0]},finished=finished,pic=''))
+                s.changed.set()
+                s.changed=asyncio.Event()
+                if n==3:
+                    s.finished=1
+                    s.history[0]['status']='ACK'
+                    asyncio.get_running_loop().call_soon(capture,4,1)
+            capture(1,0)
+            chat=Mock()
+            chat.prepare.return_value={'messages':[{'content':[{'text':'test'}]}]}
+            chat.finish.return_value=(None,{})
+            class Channel:
+                async def post(channel,endpoint,body,i):
+                    if i==1:
+                        s.history.append(dict(step=1,action=dict(action='move'),status='in flight'))
+                        capture(2,0)
+                        asyncio.get_running_loop().call_soon(capture,3,0)
+                        return {'repeat_cycle':2},0,0
+                    s.stop='done'
+                    return {},0,0
+            s.channel=Channel()
+            s.channel.chat=chat
+            await asyncio.wait_for(run(s),1)
+            self.assertEqual([c.args[1]['latest_frame'] for c in chat.prepare.call_args_list],[1,4])
 
     async def test_prediction_cannot_bypass_repeat_guard(self):
         s=await self.run_stream(''.join(f'expect change {i} | rest\nclick 1,2\n' for i in range(4)))

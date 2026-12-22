@@ -26,8 +26,8 @@ class InputTimingTest(unittest.TestCase):
             pass
 
         jpeg=cv.imencode('.jpg',np.zeros((160,160,3),np.uint8))[1]
-        for flag in (None,'0','1'):
-            with self.subTest(flag=flag),tempfile.TemporaryDirectory() as tmp:
+        for flag,geometry in ((None,'0'),('0','0'),('1','0'),('0','1')):
+            with self.subTest(flag=flag,no_geometry=geometry),tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,QWEN_NO_GEOMETRY=geometry):
                 os.environ.pop('RECENT_INPUT_TIMING',None)
                 if flag is not None:os.environ['RECENT_INPUT_TIMING']=flag
                 s=Session(None,Path(tmp),'test',None)
@@ -35,8 +35,15 @@ class InputTimingTest(unittest.TestCase):
                 s.frames.append(SimpleNamespace(at=s.started,n=1,finished=0,obs={},pic=base64.b64encode(jpeg)))
                 post=AsyncMock(side_effect=StopBeforeNetwork)
                 s.channel=SimpleNamespace(chat=Conversation(tmp,'operator','test',None),post=post)
-                with self.assertRaises(StopBeforeNetwork):
+                with patch('visual_geometry.regions',return_value=[dict(ltrb=[1,2,3,4])]) as regions, \
+                     patch('visual_geometry.nearby_edges',return_value=[[1,2]]) as edges, \
+                     self.assertRaises(StopBeforeNetwork):
                     asyncio.run(run(s))
+                instruction=post.await_args.args[1]['messages'][-1]['content'][-1]['text']
+                self.assertEqual(regions.called,geometry=='0')
+                self.assertEqual(edges.called,geometry=='0')
+                self.assertEqual('rectangular surfaces' in instruction,geometry=='0')
+                self.assertEqual('Nearby separate edges' in instruction,geometry=='0')
                 meta=json.loads(post.await_args.args[1]['messages'][-1]['content'][0]['text'])
                 self.assertEqual('previous_input_timing' in meta,flag=='1')
 

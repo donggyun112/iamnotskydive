@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from operate import api_key
 
-if os.getenv('INPUT_CONTRACT')=='skydive':
+if os.getenv('INPUT_CONTRACT')=='skydive' and os.getenv('QWEN_DSL')!='1' and os.getenv('QWEN_JSON')!='1':
     MODEL, PROVIDER = 'openai/gpt-6.1-terra', 'OpenAI'
 else:
     MODEL, PROVIDER = 'qwen/qwen4-35b-a3b', 'DeepInfra'
@@ -177,7 +177,12 @@ class Conversation:
                        cached=(usage.get('prompt_tokens_details') or {}).get('cached_tokens'))
         from freefall_input import enabled,text_turn
         archive=prefix if enabled() else self.messages()
-        if self.integrated and enabled() and state.get('parallel_dsl') and os.getenv('INPUT_CONTRACT')=='skydive':
+        if hasattr(self,'events'):
+            if reply['content']:
+                self.events.append(reply)
+                self.reply_steps.append(step)
+            next_prefix=fingerprint(prefix[:1]+self.events)
+        elif self.integrated and enabled() and state.get('parallel_dsl') and os.getenv('INPUT_CONTRACT')=='skydive':
             from freefall_input import visual_history
             recent=turns[self.data.get('visual_checkpoint',0):]+[dict(user=user,assistant=reply)]
             next_prefix=fingerprint(prefix[:1]+visual_history(recent))
