@@ -18,12 +18,14 @@ class FakeServer:
         self.connections.append(FakeWS(self))
         return self.connections[-1]
 
+    def lane(self, n):
+        return f'lane-{self.connections.index(self.via[n - 1])}'
+
     async def answer(self, n, output, kind='response.completed'):
-        sid = self.sent[n - 1]['stream_id']
         if output:
-            await self.via[n - 1].inbox.put(json.dumps({'type': 'response.output_text.delta', 'stream_id': sid, 'delta': output}))
+            await self.via[n - 1].inbox.put(json.dumps({'type': 'response.output_text.delta', 'delta': output}))
         response = {'id': f'resp_{n}', 'usage': {'input_tokens': 5, 'output_tokens': 2}}
-        await self.via[n - 1].inbox.put(json.dumps({'type': kind, 'stream_id': sid, 'response': response}))
+        await self.via[n - 1].inbox.put(json.dumps({'type': kind, 'response': response}))
 
 
 class FakeWS:
@@ -82,7 +84,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
     async def finish(self, sock, ws, turn, output, kind='response.completed'):
         context, n = turn
         await ws.answer(n, output, kind)
-        while ws.sent[n - 1]['stream_id'] in sock.pending:
+        while ws.lane(n) in sock.pending:
             await asyncio.sleep(0)
         await context.__aexit__(None, None, None)
 
@@ -112,6 +114,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(texts(sent[5])), 9)
         self.assertEqual(sent[0]['max_output_tokens'], 768)
         self.assertFalse(sent[0]['store'])
+        self.assertNotIn('stream_id', sent[0])
 
     async def test_overlapping_requests_keep_one_chain_per_lane(self):
         sock, ws = await self.open()
@@ -121,7 +124,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         two = await self.start(sock, ws, history)
         history += [user('u3')]
         three = await self.start(sock, ws, history)
-        self.assertNotEqual(ws.sent[1]['stream_id'], ws.sent[2]['stream_id'])
+        self.assertNotEqual(ws.lane(2), ws.lane(3))
         self.assertEqual(ws.sent[1]['previous_response_id'], 'resp_1')
         self.assertNotIn('previous_response_id', ws.sent[2])
         await self.finish(sock, ws, two, 'o2')
@@ -142,7 +145,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual(ws.via, ws.connections)
         await ws.connections[ws.connections.index(ws.via[0])].close()   # one lane drops
         with self.assertRaisesRegex(RuntimeError, 'WebSocket closed'):
-            async for _ in sock.lines(sock.pending[ws.sent[0]['stream_id']], 1):
+            async for _ in sock.lines(sock.pending[ws.lane(1)], 1):
                 pass
         for turn in turns[1:]:                                          # the others still finish
             await self.finish(sock, ws, turn, 'ok')

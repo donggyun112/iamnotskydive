@@ -25,6 +25,16 @@ class ScreenSize(unittest.IsolatedAsyncioTestCase):
         self.assertIn(f'<canvas id="ink" width="{w}" height="{h}">', trail.page())
         self.assertIn(f'aspect-ratio:{w}/{h};', trail.page())
 
+    def test_only_the_reduced_image_is_compressed_harder(self):
+        import cv2, numpy as np
+        from watch import pointer_image
+        noise = np.random.default_rng(1).integers(0, 255, (*SCREEN[::-1], 3), np.uint8)
+        jpg = cv2.imencode('.jpg', noise, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes()
+        for size, quality in ((VIEW, 60), (SCREEN, 95)):
+            image = cv2.imdecode(np.frombuffer(sent := pointer_image(jpg, (5, 5), size), np.uint8), 1)
+            same = len(cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, quality])[1])
+            self.assertAlmostEqual(len(sent) / same, 1, delta=.1)
+
     @patch.dict(os.environ, SKYDIVE_ACCUMULATE_IMAGES='paired')  # the default of launch.py
     async def test_images_sent_to_the_model(self):
         with tempfile.TemporaryDirectory() as tmp:

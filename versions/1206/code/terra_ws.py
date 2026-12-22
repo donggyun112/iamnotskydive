@@ -90,8 +90,8 @@ class Socket:
         try:
             async for data in ws:
                 e=json.loads(data)
-                sid=e.get('stream_id')
-                if e['type']=='error' and sid is None:
+                sid=lane  # One request at a time per connection, so its events need no stream_id.
+                if e['type']=='error' and sid not in self.pending:
                     self.s.log('ws_error',code=e.get('error',{}).get('code'))
                     break
                 if sid not in self.pending:continue
@@ -130,7 +130,7 @@ class Socket:
         if self.readers[sid].done():raise RuntimeError('WebSocket closed')
         del self.idle[sid]
         q=self.pending[sid]=asyncio.Queue()
-        payload=dict(type='response.create',stream_id=sid,model='gpt-6.1-terra',reasoning={'effort':'none'},
+        payload=dict(type='response.create',model='gpt-6.1-terra',reasoning={'effort':'none'},
                      service_tier='fast',store=False,temperature=body['temperature'],
                      input=[message(m) for m in body['messages']])
         if body.get('max_tokens'):payload['max_output_tokens']=body['max_tokens']

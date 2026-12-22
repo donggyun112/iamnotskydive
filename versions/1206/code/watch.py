@@ -45,13 +45,15 @@ def pointer_image(jpg,point,size=None):
     import numpy as np
     from temporal import decode
     image=decode(jpg)
+    quality=95
     if size and image.shape[:2]!=size[::-1]:
         image=cv.resize(image,size,interpolation=cv.INTER_AREA)
+        quality=60  # Less to upload, same tokens. Text stays readable, inspect sends 95.
     tip=np.array(point,dtype=np.int32)
     arrow=tip+np.array([(0,0),(0,16),(4,12),(8,19),(11,17),(7,10),(13,10)],np.int32)
     cv.polylines(image,[arrow],True,(255,255,255),3,cv.LINE_AA)
     cv.fillPoly(image,[arrow],(0,0,0),cv.LINE_AA)
-    return cv.imencode('.jpg',image,[cv.IMWRITE_JPEG_QUALITY,95])[1].tobytes()
+    return cv.imencode('.jpg',image,[cv.IMWRITE_JPEG_QUALITY,quality])[1].tobytes()
 
 if os.getenv('INTEGRATED')=='1':
     from integrated_stream import CONTRACT as SYS
