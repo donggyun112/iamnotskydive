@@ -157,7 +157,7 @@ launch.py의 줄 단위 DSL은 기본적으로 `INPUT_CONTRACT=skydive`를 사�
 - `history items`, `history search Shift`, `history item 3`은 목표와 원문 응답을 검색한다. 목록은 최근 8개, 본문은 목록에서 256자, 단건에서 4096자까지다. 미실행·중단된 출력도 있으므로 실행 결과와 화면을 따로 확인한다.
 - 기본 메모는 실행 폴더의 `notes.sqlite3`에 저장하고 이력은 현재 대화에서 찾는다. 실행을 넘어 이어갈 때만 운영자가 `SKYDIVE_TASK_DB`에 같은 작업 전용 SQLite 파일의 절대 경로를 지정한다. 상위 폴더는 미리 준비한다. 목표·원문 응답과 메모가 로컬에 평문으로 남고 조회한 정보가 모델 요청에 포함될 수 있다. 비밀정보를 기록하거나 서로 다른 작업에서 공유하지 않는다. 이전 스크린샷과 브라우저 상태는 복원하지 않는다.
 
-재현 모드의 `command_results`에서 `stale_context`는 관찰이나 실행 이력이 바뀌어 해당 제안을 건너뛰었다는 뜻이다. 앞선 입력은 이미 실행됐을 수 있다. 누를 자리의 모습이 모델이 본 화면과 달라져 누르지 않은 클릭과 그 뒤에 취소된 명령도 `stale_context`로 전달하고, 그 클릭은 이유와 함께 `withheld_inputs`에 넣는다. 최신 화면에서 대상과 의도를 확인한 뒤 재시도 여부를 결정한다. 캡처 당시 미완료 입력과 중복된 경우는 `pending_at_capture`, 사용자 개입은 NACK로 구분한다. 이 구분은 재현 쪽의 설계다.
+재현 모드의 `command_results`에서 `stale_context`는 관찰이나 실행 이력이 바뀌어 해당 제안을 건너뛰었다는 뜻이다. 앞선 입력은 이미 실행됐을 수 있다. 누를 자리의 모습이 모델이 본 화면과 달라져 누르지 않은 클릭과 그 뒤에 취소된 명령도 `stale_context`로 전달하고, 그 클릭은 이유와 함께 `withheld_inputs`에 넣는다. `SKYDIVE_APPEND_HISTORY=1`이면 이렇게 건너뛴 명령은 한 요청에서만 알리고 다음 요청부터 뺀다. 최신 화면에서 대상과 의도를 확인한 뒤 재시도 여부를 결정한다. 캡처 당시 미완료 입력과 중복된 경우는 `pending_at_capture`, 사용자 개입은 NACK로 구분한다. 이 구분은 재현 쪽의 설계다.
 
 다음 옵션은 재현 모드에서만 사용하며 launch.py의 Terra 기본값은 `TERRA_WS`, `SKYDIVE_REQUEST_OVERLAP`, `SKYDIVE_NO_WAIT`, `SKYDIVE_NEWER_MOVE`, `SKYDIVE_REPLACE_QUEUED_MOVE`, `SKYDIVE_APPEND_HISTORY`, `SKYDIVE_LINE_TIMEOUT`, `RECENT_INPUT_TIMING`, `SKYDIVE_ADAPTIVE`, `SKYDIVE_PREDICT_HOLD` 활성화와 `SKYDIVE_REQUEST_INTERVAL_MS=250`, `SKYDIVE_HISTORY_MAX=2`, `SKYDIVE_ACCUMULATE_IMAGES=latest`다. 마지막 두 옵션은 `SKYDIVE_REQUEST_OVERLAP`, `SKYDIVE_NO_WAIT`, `SKYDIVE_APPEND_HISTORY` 중 하나라도 끄면 켜지 않는다. 아래의 기본 OFF는 엔진을 직접 실행할 때의 값이다.
 

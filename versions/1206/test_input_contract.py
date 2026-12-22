@@ -1145,6 +1145,12 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(meta['withheld_inputs'],[dict(target=dict(action='click',x=round(40*w/1000),y=round(60*h/1000)),
             reason='the target looked different from the screen you saw')])
         self.assertEqual(len(meta['confirmed_commands']),1)
+        self.turn-=1
+        self.assertEqual(self.request()['command_results'],meta['command_results'])  # the same request again
+        later=self.request()
+        self.assertNotIn('command_results',later)
+        self.assertNotIn('withheld_inputs',later)
+        self.assertEqual(len(later['confirmed_commands']),1)
 
     async def test_text_presses_keys_and_still_writes_other_letters(self):
         from playwright.async_api import async_playwright

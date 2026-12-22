@@ -77,6 +77,7 @@ def skydive_input(meta):
                 entry['source_screen']=row['action'].get('image_size',[1000,1000])
             confirmed.append(entry)
         elif row.get('code')=='stale_context':
+            if row.get('told'):continue
             failures.append(dict(command=line,status='skipped',code='stale_context'))
             if row.get('press_skipped'):
                 target=input_action(row['action'])

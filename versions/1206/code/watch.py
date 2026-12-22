@@ -128,6 +128,11 @@ class Session:
             if cursor is None:cursor=[v*d/1000 for v,d in zip(latest['cursor'],self.screen)]
             state['latest']=dict(latest,screen=self.image_size,cursor=[
                 min(size-1,round(v*size/native)) for v,size,native in zip(cursor,self.image_size,self.screen)])
+            if os.getenv('SKYDIVE_APPEND_HISTORY')=='1':
+                # Earlier requests stay in the conversation, so a skipped command is told once.
+                for row in state['history']:
+                    if row.get('code')=='stale_context':
+                        row['told']=self.history[row['step']-1].setdefault('told_turn',step)<step
         notices=[self.input_notice(scope) for scope,(_,since) in self.user_inputs.items() if since is not None]
         if notices:state['user_input']=notices
         if self.fact_history:
