@@ -35,7 +35,9 @@ class Approach:
         if (getattr(s,'compact_progress',False) and intent and
                 prior>getattr(source,'finished',0) and s.history[prior-1]['status']=='ACK'):
             s.defer_intent(intent,prior,s.frames[-1].n,'target changed after prior input')
-        s.supersede_pending()
+        code='stale_context' if getattr(s,'skydive_input',False) else None
+        if code:self.record['code']=code
+        s.supersede_pending(code)
         s.log('press_withheld', step=self.record['step'], frame=s.timeline.last_major,
               source=self.record['source_frame'], cursor=s.cursor, dest=self.dest)
 

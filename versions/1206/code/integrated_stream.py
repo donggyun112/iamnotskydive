@@ -250,7 +250,7 @@ def prepare(chat,user,state,*,observations=None):
             instruction+=' User input may have interrupted a command after partial execution. Check the newest screen, results and intent before retrying. Continue only unaffected work.'
         elif skydive and 'pending_now' in meta:
             if meta.get('withheld_inputs'):
-                instruction+=' Only the listed withheld proposals were skipped. Reassess their targets on the latest screen before deciding what to do.'
+                instruction+=' The listed withheld inputs and every command marked stale_context were skipped. Reassess their targets on the latest screen before deciding what to do.'
             if meta['pending_at_capture'] or meta['pending_now']:
                 instruction+=' The screenshot may predate input effects. Avoid duplicating pending actions. Wait for new evidence if needed.'
             else:

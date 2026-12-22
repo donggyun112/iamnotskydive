@@ -321,7 +321,7 @@ class Session:
     async def fresh(self,after):
         while not self.frames or self.frames[-1].at<after:await self.changed.wait()
         return self.frames[-1]
-    def supersede_pending(self):
+    def supersede_pending(self,code=None):
         # One pointer gesture can span several commands. Preserve its release.
         protect=self.held
         for r in self.history[self.finished:]:
@@ -334,6 +334,7 @@ class Session:
                     if op=='up':protect=False
                     continue
                 r['status']='superseded'
+                if code:r['code']=code
                 self.log('superseded',step=r['step'])
     async def execute(self):
         while True:
@@ -346,6 +347,8 @@ class Session:
                 if (record.get('continuation') and act['action']!='up'
                         and self.history[record['step']-2]['status'] not in ('ACK','interrupted')
                         and act['action']!='release'):
+                    if record['status']!='superseded' and self.history[record['step']-2].get('code')=='stale_context':
+                        record['code']='stale_context'
                     record['status']='superseded'
                     self.log('superseded',step=record['step'])
                 guard=getattr(self,'command_hold',None)

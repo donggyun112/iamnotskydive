@@ -67,6 +67,7 @@ def skydive_input(meta):
         result['latest']['held_buttons']=latest['held_buttons']
     confirmed=[]
     failures=[]
+    changed=[]
     for row in meta.get('execution_history',[]):
         if row['status'] in ('queued','in flight'):continue
         line=row.get('command',row['action']['action'])
@@ -75,6 +76,14 @@ def skydive_input(meta):
             if os.getenv('QWEN_DSL')=='1' and row['action']['action']=='move':
                 entry['source_screen']=row['action'].get('image_size',[1000,1000])
             confirmed.append(entry)
+        elif row.get('code')=='stale_context':
+            failures.append(dict(command=line,status='skipped',code='stale_context'))
+            if row.get('press_skipped'):
+                target=input_action(row['action'])
+                if target.pop('at_cursor',None):  # stored on a 1000 grid, the model thinks in image pixels
+                    target.update({k:round(target[k]*size/1000) for k,size in zip('xy',latest.get('screen') or (1000,1000))})
+                changed.append(dict(target=target,
+                                    reason='the target looked different from the screen you saw'))
         else:
             failures.append(dict(command=line,**{k:row[k] for k in
                 ('status','start_ms','code','nack','release_error') if k in row}))
@@ -90,7 +99,8 @@ def skydive_input(meta):
     if early_observe():
         result['pending_at_capture']=len(meta.get('inputs_unfinished_at_capture',[]))
         result['pending_now']=sum(r['status'] in ('queued','in flight') for r in meta.get('execution_history',[]))
-        if meta.get('withheld_inputs'):result['withheld_inputs']=meta['withheld_inputs']
+        withheld=changed+(meta.get('withheld_inputs') or [])
+        if withheld:result['withheld_inputs']=withheld
     return result
 
 def dsl_input(meta):

@@ -18,7 +18,7 @@ python launch.py sudoku
 
 Pong은 모델이 START GAME 버튼을 누르면 시작한다. 첫 요청 후 시작 대기와 클릭 이후 실행에 각각 65초를 허용한다. 경기의 8서브 시간과 판정 기준은 그대로다. 별도 옵션 없이 `python launch.py pong`으로 실행한다.
 
-1206 줄 단위 DSL은 `openai/gpt-6.1-terra`를 사용한다. 기본 설정에서는 화면에 따라 방식을 바꾼다(`SKYDIVE_ADAPTIVE=1`). 멈춘 화면은 최근 관찰 6개로 한 번에 하나씩, 움직이는 화면은 최근 관찰 2개로 동시에 4개까지 추론한다. 이동은 나오는 즉시 실행하며 더 최신 화면을 본 이동이 이긴다. 과제별로 1~3판씩 확인한 결과는 스도쿠 완성(10초), 핑퐁 8/8, 1.2초마다 바뀌는 표적 클릭 34/48, 외부 Breakout 원래 속도 31/40이다. 그리기 과제는 아직 측정하지 않았다. 늘 250ms마다 겹쳐 요청하던 이전 기본값은 `SKYDIVE_ADAPTIVE=0 SKYDIVE_PREDICT_HOLD=0`으로 선택한다. 이력을 전부 유지하는 단일 추론은 `SKYDIVE_REQUEST_OVERLAP=0 python launch.py pong`으로 선택하며, 이때도 앞선 입력의 실행 결과를 기다리지 않는다. 이전 단일 추론은 `SKYDIVE_REQUEST_OVERLAP=0 SKYDIVE_NO_WAIT=0 RECENT_INPUT_TIMING=0 SKYDIVE_ACCUMULATE_IMAGES=paired python launch.py pong`, 구조 C는 `SKYDIVE_REQUEST_OVERLAP=0 SKYDIVE_NO_WAIT=0 RECENT_INPUT_TIMING=0 SKYDIVE_ACCUMULATE_IMAGES=0 SKYDIVE_LINE_TIMEOUT=0 python launch.py pong`으로 선택한다.
+1206 줄 단위 DSL은 `openai/gpt-6.1-terra`를 사용한다. 기본 설정에서는 화면에 따라 방식을 바꾼다(`SKYDIVE_ADAPTIVE=1`). 멈춘 화면은 최근 관찰 6개로 한 번에 하나씩, 움직이는 화면은 최근 관찰 2개로 동시에 4개까지 추론한다. 이동은 나오는 즉시 실행하며 더 최신 화면을 본 이동이 이긴다. 과제별로 1~3판씩 확인한 결과는 스도쿠 완성(10초), 핑퐁 8/8, 1.2초마다 바뀌는 표적 클릭 34/48, 외부 Breakout 원래 속도 31/40이다. 집 그리기(`house1206`)는 12초에 완성했다. 늘 250ms마다 겹쳐 요청하던 이전 기본값은 `SKYDIVE_ADAPTIVE=0 SKYDIVE_PREDICT_HOLD=0`으로 선택한다. 이력을 전부 유지하는 단일 추론은 `SKYDIVE_REQUEST_OVERLAP=0 python launch.py pong`으로 선택하며, 이때도 앞선 입력의 실행 결과를 기다리지 않는다. 이전 단일 추론은 `SKYDIVE_REQUEST_OVERLAP=0 SKYDIVE_NO_WAIT=0 RECENT_INPUT_TIMING=0 SKYDIVE_ACCUMULATE_IMAGES=paired python launch.py pong`, 구조 C는 `SKYDIVE_REQUEST_OVERLAP=0 SKYDIVE_NO_WAIT=0 RECENT_INPUT_TIMING=0 SKYDIVE_ACCUMULATE_IMAGES=0 SKYDIVE_LINE_TIMEOUT=0 python launch.py pong`으로 선택한다.
 
 이전 Qwen 줄 단위 DSL은 `INPUT_CONTRACT=legacy python launch.py pong --parallel-dsl`로 실행한다. 이전 사각형 과제는 `python launch.py square --dsl`, 이전 스도쿠와 집 그리기는 각각 `python launch.py sudoku --json`, `python launch.py house1206 --json`으로 실행한다.
 
@@ -157,7 +157,7 @@ launch.py의 줄 단위 DSL은 기본적으로 `INPUT_CONTRACT=skydive`를 사�
 - `history items`, `history search Shift`, `history item 3`은 목표와 원문 응답을 검색한다. 목록은 최근 8개, 본문은 목록에서 256자, 단건에서 4096자까지다. 미실행·중단된 출력도 있으므로 실행 결과와 화면을 따로 확인한다.
 - 기본 메모는 실행 폴더의 `notes.sqlite3`에 저장하고 이력은 현재 대화에서 찾는다. 실행을 넘어 이어갈 때만 운영자가 `SKYDIVE_TASK_DB`에 같은 작업 전용 SQLite 파일의 절대 경로를 지정한다. 상위 폴더는 미리 준비한다. 목표·원문 응답과 메모가 로컬에 평문으로 남고 조회한 정보가 모델 요청에 포함될 수 있다. 비밀정보를 기록하거나 서로 다른 작업에서 공유하지 않는다. 이전 스크린샷과 브라우저 상태는 복원하지 않는다.
 
-재현 모드의 `command_results`에서 `stale_context`는 관찰이나 실행 이력이 바뀌어 해당 제안을 건너뛰었다는 뜻이다. 앞선 입력은 이미 실행됐을 수 있다. 최신 화면에서 대상과 의도를 확인한 뒤 재시도 여부를 결정한다. 캡처 당시 미완료 입력과 중복된 경우는 `pending_at_capture`, 사용자 개입은 NACK로 구분한다. 이 구분은 재현 쪽의 설계다.
+재현 모드의 `command_results`에서 `stale_context`는 관찰이나 실행 이력이 바뀌어 해당 제안을 건너뛰었다는 뜻이다. 앞선 입력은 이미 실행됐을 수 있다. 누를 자리의 모습이 모델이 본 화면과 달라져 누르지 않은 클릭과 그 뒤에 취소된 명령도 `stale_context`로 전달하고, 그 클릭은 이유와 함께 `withheld_inputs`에 넣는다. 최신 화면에서 대상과 의도를 확인한 뒤 재시도 여부를 결정한다. 캡처 당시 미완료 입력과 중복된 경우는 `pending_at_capture`, 사용자 개입은 NACK로 구분한다. 이 구분은 재현 쪽의 설계다.
 
 다음 옵션은 재현 모드에서만 사용하며 launch.py의 Terra 기본값은 `TERRA_WS`, `SKYDIVE_REQUEST_OVERLAP`, `SKYDIVE_NO_WAIT`, `SKYDIVE_NEWER_MOVE`, `SKYDIVE_REPLACE_QUEUED_MOVE`, `SKYDIVE_APPEND_HISTORY`, `SKYDIVE_LINE_TIMEOUT`, `RECENT_INPUT_TIMING`, `SKYDIVE_ADAPTIVE`, `SKYDIVE_PREDICT_HOLD` 활성화와 `SKYDIVE_REQUEST_INTERVAL_MS=250`, `SKYDIVE_HISTORY_MAX=2`, `SKYDIVE_ACCUMULATE_IMAGES=latest`다. 마지막 두 옵션은 `SKYDIVE_REQUEST_OVERLAP`, `SKYDIVE_NO_WAIT`, `SKYDIVE_APPEND_HISTORY` 중 하나라도 끄면 켜지 않는다. 아래의 기본 OFF는 엔진을 직접 실행할 때의 값이다.
 

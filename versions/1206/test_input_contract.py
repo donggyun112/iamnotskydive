@@ -1118,6 +1118,34 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('start_ms',s.history[2])
         self.assertEqual(self.request()['command_results'][0]['code'],'user_input')
 
+    @patch.dict(os.environ,SKYDIVE_APPEND_HISTORY='1',SKYDIVE_REQUEST_OVERLAP='1',SKYDIVE_NO_WAIT='1',SKYDIVE_ADAPTIVE='1')
+    async def test_changed_target_is_reported_as_stale_context(self):
+        s=self.s
+        s.reactive=True
+        self.begin()
+        async def authorize(approach):
+            s.timeline.last_major=approach.checked+1
+            approach.check(final=True)
+            approach.closed=True
+            return False
+        with patch('redirect.changed_target',return_value=True),patch('redirect.pixels'),\
+             patch('redirect.Approach.authorize',authorize),patch.object(s,'feedback'),\
+             patch.object(s,'frames',[SimpleNamespace(n=2,at=0)]),patch.object(s,'effects'):
+            s.feedback.sources={k:SimpleNamespace(n=1,finished=0) for k in range(1,9)}
+            self.submit('move40,60\nclick\nmove70,80\ndrag\nmove90,95\nrelease\n')
+            await self.drain()
+        self.page.mouse.down.assert_not_awaited()
+        self.assertEqual([r['status'] for r in s.history],['ACK']+['superseded']*(len(s.history)-1))
+        s.reactive=False
+        meta=self.request()
+        self.assertEqual(meta['command_results'][0],dict(command='click',status='skipped',code='stale_context'))
+        self.assertEqual({(r['status'],r['code']) for r in meta['command_results']},{('skipped','stale_context')})
+        w,h=meta['latest']['screen']  # the image the model sees, smaller than the 1000 wide page
+        self.assertLess(w,1000)
+        self.assertEqual(meta['withheld_inputs'],[dict(target=dict(action='click',x=round(40*w/1000),y=round(60*h/1000)),
+            reason='the target looked different from the screen you saw')])
+        self.assertEqual(len(meta['confirmed_commands']),1)
+
     async def test_text_presses_keys_and_still_writes_other_letters(self):
         from playwright.async_api import async_playwright
         from mouse import send
