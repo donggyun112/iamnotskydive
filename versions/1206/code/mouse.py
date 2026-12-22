@@ -223,7 +223,10 @@ async def send(s,act,record,ready):
     elif op=='wait_until':
         remaining=s.started+act['deadline_ms']/1000-time.monotonic()
         if remaining>0:await asyncio.sleep(remaining)
-    elif op=='type':await page.keyboard.insert_text(input_value(act))
+    elif op=='type':
+        # Real key presses, for pages that listen for keys. With a key held they would be shortcuts.
+        write=page.keyboard.insert_text if getattr(s,'held_keys',{}) else page.keyboard.type
+        await write(input_value(act))
     elif op=='key':
         key=input_value(act)
         if any(k in getattr(s,'held_keys',{}) for k in key.split('+')):

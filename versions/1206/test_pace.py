@@ -119,6 +119,24 @@ class Detect(unittest.TestCase):
         self.assertFalse(pace.only_observes('move1,2\n') or pace.only_observes('memo list'))
 
 
+class Launch(unittest.TestCase):
+    def options(self,**env):
+        # Without DOT_ENV the launcher stops right after it has set the options.
+        import contextlib,io,runpy,sys
+        from pathlib import Path
+        with patch.dict(os.environ,env,clear=True),patch.object(sys,'argv',['launch.py','pong']):
+            with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+                runpy.run_path(str(Path(__file__).resolve().parents[2]/'launch.py'))
+            if os.getenv('SKYDIVE_ADAPTIVE')=='1':pace.check_options()
+            return os.getenv('SKYDIVE_ADAPTIVE'),os.getenv('SKYDIVE_PREDICT_HOLD')
+
+    def test_the_launcher_follows_the_screen_by_default(self):
+        self.assertEqual(self.options(),('1','1'))
+        self.assertEqual(self.options(SKYDIVE_ADAPTIVE='0',SKYDIVE_PREDICT_HOLD='0'),('0','0'))
+        self.assertEqual(self.options(SKYDIVE_REQUEST_OVERLAP='0'),(None,None))     # single inference stays as it was
+        self.assertEqual(self.options(INPUT_CONTRACT='legacy'),(None,None))
+
+
 @patch.dict(os.environ,ON)
 class Loop(unittest.IsolatedAsyncioTestCase):
     async def play(self,reply,changed,seconds,setup=None,think=.1,speed=2,every=.02):

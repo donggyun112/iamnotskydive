@@ -1118,6 +1118,26 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('start_ms',s.history[2])
         self.assertEqual(self.request()['command_results'][0]['code'],'user_input')
 
+    async def test_text_presses_keys_and_still_writes_other_letters(self):
+        from playwright.async_api import async_playwright
+        from mouse import send
+        async with async_playwright() as pw:
+            browser=await pw.chromium.launch(channel='chrome',headless=True)
+            page=await browser.new_page()
+            await page.set_content('<input autofocus><script>keys="";onkeydown=e=>keys+=e.key</script>')
+            await page.focus('input')
+            self.s.p=page
+            ready=asyncio.get_running_loop().create_future
+            for value in ('4a','\uac00'):await send(self.s,dict(action='type',value=value),dict(step=1),ready())
+            self.assertEqual(await page.input_value('input'),'4a\uac00')
+            self.assertEqual((await page.evaluate('keys'))[:2],'4a')
+            await browser.close()
+        self.s.p=self.page
+        self.s.held_keys={'Control':None}
+        await send(self.s,dict(action='type',value='a'),dict(step=2),ready())
+        self.page.keyboard.insert_text.assert_awaited_once_with('a')
+        self.s.held_keys={}
+
     async def test_keyboard_and_all_release_and_interrupt(self):
         for scope in ('keyboard','all'):
             self.begin()

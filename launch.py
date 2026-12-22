@@ -38,6 +38,9 @@ elif profile=='parallel-dsl':
   for name,value in dict(TERRA_WS='1',SKYDIVE_REQUEST_OVERLAP='1',SKYDIVE_NO_WAIT='1',SKYDIVE_NEWER_MOVE='1',
     SKYDIVE_REPLACE_QUEUED_MOVE='1',SKYDIVE_REQUEST_INTERVAL_MS='250',SKYDIVE_APPEND_HISTORY='1',SKYDIVE_HISTORY_MAX='2',
     SKYDIVE_ACCUMULATE_IMAGES='latest',SKYDIVE_LINE_TIMEOUT='1',RECENT_INPUT_TIMING='1').items():os.environ.setdefault(name,value)
+  # Pace requests by the screen, unless this run chose another structure.
+  if all(os.environ[name]=='1' for name in ('SKYDIVE_REQUEST_OVERLAP','SKYDIVE_NO_WAIT','SKYDIVE_APPEND_HISTORY')):
+   for name in ('SKYDIVE_ADAPTIVE','SKYDIVE_PREDICT_HOLD'):os.environ.setdefault(name,'1')
 if os.getenv('INPUT_CONTRACT','legacy') not in ('legacy','skydive'):
  parser.error('INPUT_CONTRACT must be legacy or skydive')
 parallel=profile in ('parallel-dsl','jsonl','qwen-dsl','qwen-json','qwen-e')
