@@ -142,8 +142,8 @@ async def adaptive_requests(s,one):
     if interval<=0:raise ValueError('SKYDIVE_REQUEST_INTERVAL_MS must be positive')
     active=set()
     step=last=0
-    sent=asked_at=measured=0
-    measuring=None
+    sent=asked_at=measured=came=0
+    newest=measuring=None
     try:
         while True:
             if measuring and measuring.done():
@@ -154,6 +154,7 @@ async def adaptive_requests(s,one):
                 task.result()
             if s.stop:return s.stop
             pace.update(s)
+            if s.frames and s.frames[-1] is not newest:newest,came=s.frames[-1],time.monotonic()
             if s.detail:
                 if active:
                     await aio.wait(active,return_when=aio.FIRST_COMPLETED)
@@ -172,6 +173,8 @@ async def adaptive_requests(s,one):
             frame=None
             if free and not paused and (s.detail or not pace.resting(asked_at)):
                 frame=ready_frame(s,last,True,early=True)
+            # The next screen is closer than this one is old. Sending this one only adds delay.
+            if tracking and frame and not s.detail and time.monotonic()>came+.02:frame=None
             if frame is None:
                 screen=aio.ensure_future(s.changed.wait())
                 try:await aio.wait({screen,*active},timeout=.05,return_when=aio.FIRST_COMPLETED)

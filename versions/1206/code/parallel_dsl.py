@@ -58,10 +58,12 @@ Compare recent unambiguous first commands across replies. Skip repeated confirma
 and ambiguous matches. Later commands can also be delayed by earlier actions or sleeps.
 Treat recent delays as estimates. With no reliable matches, keep the delay unknown.
 """
-MEASURED_DELAY="""When timing matters, use input_delay_ms. It is the measured median time from the capture of a screen
+MEASURED_DELAY="""There is always a delay between the screen you see and the moment your input takes effect.
+The scene keeps changing during that delay, and a later correction is delayed just as long.
+When timing matters, use input_delay_ms. It is the measured median time from the capture of a screen
 to the start of the first command decided from it, over your recent replies. It already includes frame age,
 generation, transport and queueing. A first command from this screen takes effect at about capture_ms + input_delay_ms.
-Later commands can also be delayed by earlier actions or sleeps. When it is absent, the delay is unknown.
+Later commands can also be delayed by earlier actions or sleeps. When it is absent, the delay is not measured yet, but it is never zero.
 """
 
 def line_contract():

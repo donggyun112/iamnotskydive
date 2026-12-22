@@ -114,16 +114,18 @@ class Detect(unittest.TestCase):
 
 @patch.dict(os.environ,ON)
 class Loop(unittest.IsolatedAsyncioTestCase):
-    async def play(self,reply,changed,seconds,setup=None,think=.1,speed=2):
+    async def play(self,reply,changed,seconds,setup=None,think=.1,speed=2,every=.02):
         s=session()
         s.started=time.monotonic()
         if setup:setup(s)
         starts,most,running=[],0,0
+        self.ages=[]
         async def one(step,frame):
             nonlocal most,running
             running+=1
             most=max(most,running)
             starts.append(time.monotonic()-s.started)
+            if s.pace.state=='track':self.ages.append(time.monotonic()-frame.at)
             await asyncio.sleep(think)
             running-=1
             s.pace.replied(reply)
@@ -134,7 +136,7 @@ class Loop(unittest.IsolatedAsyncioTestCase):
                 n+=1
                 now=time.monotonic()
                 shoot(s,n,now,500 if changed(now-s.started) else 0)
-                await asyncio.sleep(.02)
+                await asyncio.sleep(every)
         shots=asyncio.create_task(camera())
         loop=asyncio.create_task(rolling.adaptive_requests(s,one))
         await asyncio.sleep(seconds)
@@ -155,6 +157,12 @@ class Loop(unittest.IsolatedAsyncioTestCase):
         slower,most=await self.play('move1,2',lambda t:True,1.2,measured,.4,speed=.001)
         self.assertLessEqual(most,2)                         # slow motion: about one reply at a time
         self.assertLess(len(slower),len(starts)/2)
+
+    async def test_tracking_sends_a_screen_that_has_just_arrived(self):
+        starts,_=await self.play('',lambda t:True,3,think=.4,every=.067)
+        self.assertGreater(len(self.ages),6)
+        self.assertLess(max(self.ages),.035)
+        self.assertLess((starts[-1]-starts[-6])/5,.31)      # and not less often
 
     async def test_observing_rests_until_the_screen_changes(self):
         starts,_=await self.play('wait',lambda t:.7<t<.76,1.2)
@@ -237,6 +245,7 @@ class Request(contract.Contract):
         with patch.dict(os.environ,dict(ON,SKYDIVE_PREDICT_HOLD='1',RECENT_INPUT_TIMING='1')):
             text=contract.compact_contract()
             self.assertIn('while\nthat prediction holds',text)
+            self.assertIn('There is always a delay',text)
             self.assertTrue(text.isascii() or not any('\uac00'<=c<='\ud7a3' for c in text))
         with patch.dict(os.environ,dict(ON,SKYDIVE_PREDICT_HOLD='0')):
             self.assertNotIn('that prediction holds',contract.compact_contract())
