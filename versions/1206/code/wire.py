@@ -1,4 +1,4 @@
-from scheduling import Replan, StaleContext
+from scheduling import Replan, Duplicate, StaleContext
 import json,time,os
 from conversation import encode,fingerprint
 
@@ -79,6 +79,7 @@ async def post(self,endpoint,body,step):
         return dict(choices=[dict(message=dict(content=committed(accepted)))],usage=usage,provider=provider,stream_text=raw)
     pending_completion=None
     accepted=[]
+    repeated=False
     compact=getattr(self.s,'compact_progress',False)
     dsl=compact and getattr(self.s,'parallel_dsl',False)
     stopped=False
@@ -200,7 +201,10 @@ async def post(self,endpoint,body,step):
                             await self.s.input_buffer.wait_for_capacity(step,act)
                         history=getattr(self.s,'history',()) if dsl and parser.skydive else ()
                         before=len(history)
-                        self.s.accept(step,act)
+                        try:self.s.accept(step,act)
+                        except Duplicate:
+                            repeated=True  # valid, only already in effect
+                            continue
                         if len(history)>before:
                             history[before]['command']=parser.source_line
                         accepted.append(act)
@@ -281,7 +285,7 @@ async def post(self,endpoint,body,step):
         if not dsl:invalid='Expected executable JSON command.'
         elif parser.skydive and stopped and (not raw.strip() or parser.observed):
             self.s.log('observe_only',step=step)
-        elif not parser.wait and parser.plan is None:invalid='Expected DSL input.'
+        elif not repeated and not parser.wait and parser.plan is None:invalid='Expected DSL input.'
     if invalid:
         self.s.protocol_error=invalid
         self.s.log('format_error',step=step,reason=invalid)

@@ -6,9 +6,16 @@ import os
 def enabled():
     return os.getenv('FREEFALL_INPUT')=='1'
 
+def single_skydive():
+    return os.getenv('INPUT_CONTRACT')=='skydive' and os.getenv('SKYDIVE_REQUEST_OVERLAP')!='1'
+
+def never_wait():
+    # The model hears what is pending instead of the executor holding its commands.
+    from pace import adaptive
+    return (single_skydive() or adaptive()) and os.getenv('SKYDIVE_NO_WAIT')=='1'
+
 def early_observe():
-    return (os.getenv('INPUT_CONTRACT')=='skydive' and os.getenv('SKYDIVE_EARLY_OBSERVE')=='1'
-            and os.getenv('SKYDIVE_REQUEST_OVERLAP')!='1')
+    return never_wait() or single_skydive() and os.getenv('SKYDIVE_EARLY_OBSERVE')=='1'
 
 def paired_frames(frames,latest):
     if getattr(latest,'full_jpg',None):return []
@@ -48,7 +55,7 @@ def input_action(action):
 
 def skydive_input(meta):
     from parallel_dsl import hybrid_mode
-    result={k:meta[k] for k in ('goal','capture_ms','current_ms','current_utc','browser_capture_rtt_ms',
+    result={k:meta[k] for k in ('goal','capture_ms','current_ms','input_delay_ms','current_utc','browser_capture_rtt_ms',
             'user_input','task_result',
             'previous_format_error','saved_files') if meta.get(k) not in (None,[],{},'')}
     latest=meta.get('latest',{})
@@ -190,7 +197,7 @@ def accumulated_history(turns,current_user=None):
     history=[]
     def observation(parts):
         meta=json.loads(parts[0]['text'])
-        for field in ('capture_ms','current_ms','current_utc','browser_capture_rtt_ms'):
+        for field in ('capture_ms','current_ms','input_delay_ms','current_utc','browser_capture_rtt_ms'):
             meta.pop(field,None)
         return meta,parts[1:]
     newer=observation(current_user['content']) if current_user else None
@@ -285,6 +292,7 @@ def build(chat,step,state):
                 chat.event_checkpoint=chat.data.get('visual_checkpoint',0)
                 chat.events=visual_history(turns)
                 chat.reply_steps=[]
+                chat.kept=[]
             part=user['content'][0]
             meta=json.loads(part['text'])
             meta['observation_turn']=step
@@ -294,11 +302,17 @@ def build(chat,step,state):
             chat.reply_steps=[]
             chat.events.append(user)
             # Keep only the newest observations and the replies after them (0: all).
-            limit=int(os.getenv('SKYDIVE_HISTORY_MAX','0'))
+            limit=state.get('observation_limit') or int(os.getenv('SKYDIVE_HISTORY_MAX','0'))
             if limit<0:raise ValueError('SKYDIVE_HISTORY_MAX must not be negative')
             seen=[k for k,m in enumerate(chat.events) if m['role']=='user']
-            if limit and len(seen)>limit:del chat.events[:seen[-limit]]
-            payload['messages'][1:]=chat.events
+            if limit and len(seen)>limit:
+                if 'observation_limit' in state:
+                    # Screens leave the request, the text of the replies stays. While tracking only notes do.
+                    chat.kept+=[m for m in chat.events[:seen[-limit]] if m['role']=='assistant' and
+                                (limit>2 or any(line.startswith('plan ') for line in m['content'].splitlines()))]
+                    del chat.kept[:-100]  # ponytail: the oldest replies drop out, look them up with history
+                del chat.events[:seen[-limit]]
+            payload['messages'][1:]=chat.kept+chat.events
             return payload
         if os.getenv('QWEN_E')=='1':
             # Qwen/Qwen4-35B-A3B model card, non-thinking mode.

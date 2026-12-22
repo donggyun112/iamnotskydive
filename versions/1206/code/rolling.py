@@ -22,6 +22,12 @@ def previous_timing(samples,history,turn):
         summary.update(median=median(delays),min=min(delays),max=max(delays))
     return dict(commands=rows,capture_to_start_ms=summary,receipt_is='executor result only, not visual completion')
 
+def input_delay(samples,history,turn):
+    """Median capture-to-start time of the last 5 first commands that ran, None below 3."""
+    rows=previous_timing(samples,history,turn)['commands']
+    recent=[r['start_ms']-r['capture_ms'] for r in rows if 'start_ms' in r and r['status']!='superseded'][-5:]
+    return round(median(recent)) if len(recent)>=3 else None
+
 def no_wait():
     return os.getenv("SKYDIVE_REQUEST_OVERLAP")=="1" and os.getenv("SKYDIVE_NO_WAIT")=="1"
 
@@ -75,6 +81,16 @@ async def check_overlap(s,v,i,op=None):
         raise error('previous input failed or the screen changed during inference')
     s.log('overlap_ready',turn=i,frame=frame.n)
 
+def input_gate(s,v,i):
+    """What an input waits for while earlier ones are unseen. None: nothing."""
+    from freefall_input import never_wait
+    if not never_wait():return lambda op:check_overlap(s,v,i,op)
+    if not s.pace or s.pace.state!='track':return None
+    async def gate(op):
+        # Overlapping replies repeat a click before its result shows. Moves only replace each other.
+        return True if op=='move' else await check_overlap(s,v,i,op)
+    return gate
+
 async def overlapping_requests(s,one):
     uncapped=os.getenv('SKYDIVE_UNCAPPED_REQUESTS')=='1'
     interval=int(os.getenv('SKYDIVE_REQUEST_INTERVAL_MS','700'))/1000
@@ -120,8 +136,68 @@ async def overlapping_requests(s,one):
             if not task.done():task.cancel()
         await aio.gather(*active,return_exceptions=True)
 
+async def adaptive_requests(s,one):
+    pace=s.pace
+    interval=int(os.getenv('SKYDIVE_REQUEST_INTERVAL_MS','250'))/1000
+    if interval<=0:raise ValueError('SKYDIVE_REQUEST_INTERVAL_MS must be positive')
+    active=set()
+    step=last=0
+    sent=asked_at=measured=0
+    measuring=None
+    try:
+        while True:
+            if measuring and measuring.done():
+                measuring.result()
+                measuring=None
+            for task in [t for t in active if t.done()]:
+                active.remove(task)
+                task.result()
+            if s.stop:return s.stop
+            pace.update(s)
+            if s.detail:
+                if active:
+                    await aio.wait(active,return_when=aio.FIRST_COMPLETED)
+                    continue
+                s.high_res_requested=True
+                await s.fresh(time.monotonic())
+            tracking=pace.state=='track'
+            # On its own clock, so that fewer requests do not mean fewer samples.
+            if tracking and measuring is None and time.monotonic()>=measured+.25:
+                measured=time.monotonic()
+                measuring=aio.create_task(aio.to_thread(pace.measure,list(s.frames)[-12:]))
+            gap=pace.interval(interval)
+            # The model chose this pause itself.
+            paused=any(r['action']['action']=='wait_until' for r in s.history[s.finished:])
+            free=len(active)<(4 if tracking else 1) and (not tracking or time.monotonic()>=sent+gap)
+            frame=None
+            if free and not paused and (s.detail or not pace.resting(asked_at)):
+                frame=ready_frame(s,last,True,early=True)
+            if frame is None:
+                screen=aio.ensure_future(s.changed.wait())
+                try:await aio.wait({screen,*active},timeout=.05,return_when=aio.FIRST_COMPLETED)
+                finally:screen.cancel()
+                continue
+            step+=1
+            last=frame.n
+            asked_at=frame.at
+            sent=time.monotonic()
+            pace.observing_since=None
+            s.log('request_window',step=step,frame=last,active=sorted(int(t.get_name()) for t in active),pace=pace.state,
+                  interval_ms=round(1000*gap) if tracking else None)
+            active.add(aio.create_task(one(step,frame),name=str(step)))
+    finally:
+        if measuring:active.add(measuring)
+        for task in active:
+            if not task.done():task.cancel()
+        await aio.gather(*active,return_exceptions=True)
+
 async def run(s):
     s.stop=None
+    from pace import Pace,adaptive,check_options
+    s.pace=None
+    if adaptive():
+        check_options()
+        s.pace=Pace()
     buf=Buffer(s)
     s.parallel_dsl=os.getenv('PARALLEL_DSL')=='1'
     from parallel_dsl import skydive_mode
@@ -139,8 +215,9 @@ async def run(s):
         from freefall_input import add_action_frames,paired_frames
         latest_only=s.skydive_input and os.getenv('SKYDIVE_ACCUMULATE_IMAGES')=='latest'
         s.action_window=None if latest_only or paired else ActionWindow()
-        if not s.parallel_dsl and os.getenv('RECENT_INPUT_TIMING')=='1' and s.fact_history:
-            s.timing_samples=deque(maxlen=5)
+        if os.getenv('RECENT_INPUT_TIMING')=='1' and s.fact_history:
+            # Superseded moves never start, so keep more samples than the 5 that count.
+            s.timing_samples=deque(maxlen=20 if s.skydive_input else 5)
     task_result=None
     latest_reply=0
     async def one(i,f):
@@ -182,7 +259,7 @@ async def run(s):
             state['parallel_dsl']=True
             if v.boundary<v.prior:
                 s.log('overlap',turn=i,frame=f.n,finished=v.boundary,prior=v.prior)
-                c.before_input=lambda op:check_overlap(s,v,i,op)
+                c.before_input=input_gate(s,v,i)
             if (not s.skydive_input and s.history and s.history[-1]['status']=='ACK' and s.history[-1]['action']['action']=='move'
                   and not s.held and not s.detail and f.delta.get('pixels')):
                 from visual_control import motion_cues
@@ -194,7 +271,11 @@ async def run(s):
             v.protocol_error=None  # The snapshot already includes the previous error.
             s.detail=v.detail=None
         if getattr(s,'timing_samples',None) is not None:
-            state['previous_input_timing']=previous_timing(s.timing_samples,state['history'],i)
+            if s.skydive_input:state['input_delay_ms']=input_delay(s.timing_samples,state['history'],i)
+            else:state['previous_input_timing']=previous_timing(s.timing_samples,state['history'],i)
+        if s.pace:
+            state['observation_limit']=s.pace.observations
+            s.pace.delay_ms=state.get('input_delay_ms')
         body=c.chat.prepare(i,state)
         if paired and os.getenv('FREEFALL_INPUT')=='1':
             frames=paired_frames(s.frames,f)
@@ -236,7 +317,15 @@ async def run(s):
                     s.log('first_line_timeout',step=i,frame=f.n)
                     return
             else:
-                obj,sent,received=await c.post('chat/completions',outgoing,i)
+                try:obj,sent,received=await c.post('chat/completions',outgoing,i)
+                except TimeoutError:
+                    # Other requests go on. A second stall in a row means the service is not answering.
+                    if (os.getenv('SKYDIVE_REQUEST_OVERLAP')!='1' or not s.skydive_input or getattr(s,'stalled',False)
+                            or 'task_result' in state or state.get('detail_request')):raise
+                    s.stalled=True
+                    s.log('request_dropped',step=i,frame=f.n)
+                    return
+                s.stalled=False
         finally:
             buf.finish(i)
         if v.parallel_dsl and i>latest_reply:
@@ -247,12 +336,14 @@ async def run(s):
         if shared_db is not None:
             archive(shared_db,s.goal,obj.get('stream_text',raw))
         s.log('context',**metrics)
+        if s.pace and i==latest_reply:s.pace.replied('' if raw is None else raw)
         if hasattr(v,'future') and not (v.parallel_dsl and v.boundary<v.prior and not v.count):
             buf.update(v,i,v.future)
             if i==buf.version:s.criteria=v.criteria
         s.reported_inputs=max(s.reported_inputs,v.boundary)
         if f.n>s.timeline.committed:s.timeline.commit(f.n)
         return obj.get('repeat_cycle')
+    if s.pace:return await adaptive_requests(s,one)
     if s.skydive_input and os.getenv('SKYDIVE_REQUEST_OVERLAP')=='1':
         return await overlapping_requests(s,one)
     from freefall_input import early_observe

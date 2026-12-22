@@ -6,7 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from rolling import previous_timing
+import test_input_contract as contract
+from rolling import input_delay,previous_timing
 
 
 class InputTimingTest(unittest.TestCase):
@@ -93,3 +94,64 @@ class InputTimingTest(unittest.TestCase):
             meta=json.loads(after[-1]['content'][0]['text'])
             self.assertEqual(meta.pop('previous_input_timing')['capture_to_start_ms']['n'],0)
             self.assertEqual(meta,json.loads(before[-1]['content'][0]['text']))
+
+
+    def test_delay_uses_recent_started_commands(self):
+        samples=[dict(step=i+1,turn=i+1,capture_ms=1000*i,ready_ms=0) for i in range(8)]
+        history=[dict(status='ACK',start_ms=1000*i+d) for i,d in enumerate((5000,800,810,820,830,840))]
+        history+=[dict(status='superseded'),dict(status='queued')]
+        self.assertEqual(input_delay(samples,history,9),820)
+        self.assertEqual(input_delay(samples,history,4),810)   # later replies are not visible yet
+        self.assertIsNone(input_delay(samples,history,3))
+
+
+@patch.dict('os.environ',INPUT_CONTRACT='skydive',PARALLEL_DSL='1',COMMAND_JSONL='0',INPUT_CAUSALITY='1',FREEFALL_INPUT='1',
+            INTEGRATED='1',FACT_HISTORY='1',COMPACT_PROGRESS='1',ROLLING_TRIAL='1',VISUAL_CONTROL='0',REACTIVE='0')
+class SkydiveDelay(contract.Contract):
+    async def test_only_the_first_command_of_a_reply_is_a_sample(self):
+        self.s.timing_samples=deque(maxlen=20)
+        for _ in range(3):
+            self.begin()
+            self.submit('move10,20\nsleep30\nmove30,40')
+            await self.drain()
+        self.assertEqual([(x['turn'],x['step']) for x in self.s.timing_samples],[(1,1),(2,4),(3,7)])
+        first=self.s.history[0]['start_ms']-self.s.timing_samples[0]['capture_ms']
+        self.assertGreaterEqual(first,0)
+        self.assertIsNotNone(input_delay(self.s.timing_samples,self.s.history,4))
+
+    async def test_run_sends_the_measured_delay(self):
+        import os
+        from unittest.mock import AsyncMock
+        from conversation import Conversation
+        from integrated_stream import compact_contract
+        from rolling import run
+
+        class StopBeforeNetwork(Exception):
+            pass
+
+        for flag in ('0','1'):
+            with self.subTest(flag=flag),patch.dict(os.environ,RECENT_INPUT_TIMING=flag,SKYDIVE_ACCUMULATE_IMAGES='latest'):
+                folder=Path(self.tmp.name)/flag
+                folder.mkdir()
+                self.s.out=folder
+                self.s.frames.append(self.capture())
+                post=AsyncMock(side_effect=StopBeforeNetwork)
+                self.s.channel=SimpleNamespace(chat=Conversation(folder,compact_contract(),'test',None),post=post)
+                with patch('rolling.input_delay',return_value=812),self.assertRaises(StopBeforeNetwork):await run(self.s)
+                messages=post.await_args.args[1]['messages']
+                self.assertEqual(json.loads(messages[-1]['content'][0]['text']).get('input_delay_ms'),812 if flag=='1' else None)
+
+    async def test_prompt_matches_the_flag(self):
+        import os
+        from parallel_dsl import line_contract
+        with patch.dict(os.environ,RECENT_INPUT_TIMING='1'):on=line_contract()
+        with patch.dict(os.environ,RECENT_INPUT_TIMING='0'):off=line_contract()
+        self.assertIn('capture_ms + input_delay_ms',on)
+        self.assertIn('For a moving target, use input_delay_ms\n',on)
+        self.assertNotIn('match a confirmed command to the earlier reply',on)
+        self.assertNotIn('input_delay_ms',off)
+        self.assertIn('For a moving target, use the estimated delay\n',off)
+
+
+for name in dir(contract.Contract):  # the inherited tests already run in their own module
+    if name.startswith('test_'):setattr(SkydiveDelay,name,None)

@@ -18,7 +18,7 @@ python launch.py sudoku
 
 Pong은 모델이 START GAME 버튼을 누르면 시작한다. 첫 요청 후 시작 대기와 클릭 이후 실행에 각각 65초를 허용한다. 경기의 8서브 시간과 판정 기준은 그대로다. 별도 옵션 없이 `python launch.py pong`으로 실행한다.
 
-1206 줄 단위 DSL은 `openai/gpt-6.1-terra`를 사용한다. 기본 설정에서는 250ms마다 최근 관찰 2개로 요청하고 동시에 4개까지 추론한다. 이동은 나오는 즉시 실행하며 더 최신 화면을 본 이동이 이긴다. 이 구성은 외부 Breakout 게임 3판에서만 확인했고(45번 중 36번 받음, 단일 추론은 6판에서 47번 중 29번) 다른 과제에서는 아직 측정하지 않았다. 이전 단일 추론은 `SKYDIVE_REQUEST_OVERLAP=0 SKYDIVE_ACCUMULATE_IMAGES=paired python launch.py pong`, 구조 C는 `SKYDIVE_REQUEST_OVERLAP=0 SKYDIVE_ACCUMULATE_IMAGES=0 SKYDIVE_LINE_TIMEOUT=0 python launch.py pong`으로 선택한다.
+1206 줄 단위 DSL은 `openai/gpt-6.1-terra`를 사용한다. 기본 설정에서는 250ms마다 최근 관찰 2개로 요청하고 동시에 4개까지 추론한다. 이동은 나오는 즉시 실행하며 더 최신 화면을 본 이동이 이긴다. 이 구성은 외부 Breakout 게임 3판에서만 확인했고(45번 중 36번 받음, 단일 추론은 6판에서 47번 중 29번) 다른 과제에서는 아직 측정하지 않았다. 이력을 전부 유지하는 단일 추론은 `SKYDIVE_REQUEST_OVERLAP=0 python launch.py pong`으로 선택하며, 이때도 앞선 입력의 실행 결과를 기다리지 않는다. 이전 단일 추론은 `SKYDIVE_REQUEST_OVERLAP=0 SKYDIVE_NO_WAIT=0 RECENT_INPUT_TIMING=0 SKYDIVE_ACCUMULATE_IMAGES=paired python launch.py pong`, 구조 C는 `SKYDIVE_REQUEST_OVERLAP=0 SKYDIVE_NO_WAIT=0 RECENT_INPUT_TIMING=0 SKYDIVE_ACCUMULATE_IMAGES=0 SKYDIVE_LINE_TIMEOUT=0 python launch.py pong`으로 선택한다.
 
 이전 Qwen 줄 단위 DSL은 `INPUT_CONTRACT=legacy python launch.py pong --parallel-dsl`로 실행한다. 이전 사각형 과제는 `python launch.py square --dsl`, 이전 스도쿠와 집 그리기는 각각 `python launch.py sudoku --json`, `python launch.py house1206 --json`으로 실행한다.
 
@@ -138,6 +138,7 @@ launch.py의 줄 단위 DSL은 기본적으로 `INPUT_CONTRACT=skydive`를 사�
 - 직전 관찰 그림과 현재 그림 사이에 첫 입력 예약부터 다음 추론까지 바뀐 중간 화면을 최대 두 장 추가한다. 캡처 시각순으로 배치하고 현재 그림의 픽셀로 조작한다. 입력 완료 전 캡처로 추론을 시작하면 남은 실행 구간도 계속 관찰한다. 중간 그림은 한 요청에서만 보내고 더 오래된 대화는 텍스트로 참조한다. 이 범위는 재현 구현에서 정한 값이다.
 
 - 재현 모드의 `current_utc`는 요청 준비 시점의 UTC 벽시계다. 경과 시간은 같은 세션의 단조 시각끼리 계산한다. `browser_capture_rtt_ms`는 기본 스크린샷 요청부터 JPEG 수신까지의 왕복 시간이다. 브라우저 처리와 인코딩을 포함하고 추가 inspect 캡처는 제외한다. 프레임 연령에 이미 포함되며 API 지연이나 순수 네트워크 지연을 나타내지 않는다. 측정값이 없으면 생략한다. `receipt_ms`는 실행기 내부에 남긴다.
+- `RECENT_INPUT_TIMING=1`이면 관찰에 `input_delay_ms`를 넣는다. 화면 캡처 시작부터 그 화면을 본 응답의 첫 명령이 실행되기 시작할 때까지 걸린 시간이며, 최근 5개의 중앙값이다. 실행되지 않고 교체된 이동은 세지 않고, 표본이 3개보다 적으면 생략한다. 이때 시스템 프롬프트는 지연을 직접 추정하라는 설명 대신 이 값을 쓰라고 안내한다. launch.py의 Terra 기본값이며 `RECENT_INPUT_TIMING=0`으로 끈다.
 - 재현 모드의 `drag`와 `drag left`는 현재 위치에서 왼쪽 버튼을 누른다. `right`와 `middle`도 지원한다. 좌표를 붙인 드래그는 거부한다. `hold Shift` 등 수정 키와 기존 단일 키를 누를 수 있다. 응답 종료, 화면 관찰, 이동, 대기를 거쳐 유지하며 `release`로 세션이 누른 키와 버튼을 모두 놓는다. 세션 종료 시에도 정리한다.
 - 시스템 프롬프트는 실행기의 키와 버튼 목록을 사용한다. 독립된 드래그마다 `move → drag → move → release`를 한 줄씩 보낸다. 다시 `drag`를 보내도 버튼은 계속 눌려 있다. 재현 모드에서 실행 대기열이 가득 차면 다음 입력을 받기 전에 자리가 날 때까지 기다린다. `release`는 이 용량 제한에서 제외한다.
 - `sleep[MS]`는 실행 순서가 왔을 때부터 상대 대기한다. 생략 시 32ms, 허용 범위는 0~10000ms이고 `sleep12.5`처럼 소수를 쓸 수 있다. 실제 타이머 정밀도는 보장하지 않는다. 두 모드의 `wait`는 입력 없이 다음 관찰로 넘어간다.
@@ -158,7 +159,7 @@ launch.py의 줄 단위 DSL은 기본적으로 `INPUT_CONTRACT=skydive`를 사�
 
 재현 모드의 `command_results`에서 `stale_context`는 관찰이나 실행 이력이 바뀌어 해당 제안을 건너뛰었다는 뜻이다. 앞선 입력은 이미 실행됐을 수 있다. 최신 화면에서 대상과 의도를 확인한 뒤 재시도 여부를 결정한다. 캡처 당시 미완료 입력과 중복된 경우는 `pending_at_capture`, 사용자 개입은 NACK로 구분한다. 이 구분은 재현 쪽의 설계다.
 
-다음 옵션은 재현 모드에서만 사용하며 launch.py의 Terra 기본값은 `TERRA_WS`, `SKYDIVE_REQUEST_OVERLAP`, `SKYDIVE_NO_WAIT`, `SKYDIVE_NEWER_MOVE`, `SKYDIVE_REPLACE_QUEUED_MOVE`, `SKYDIVE_APPEND_HISTORY`, `SKYDIVE_LINE_TIMEOUT` 활성화와 `SKYDIVE_REQUEST_INTERVAL_MS=250`, `SKYDIVE_HISTORY_MAX=2`, `SKYDIVE_ACCUMULATE_IMAGES=latest`다. 아래의 기본 OFF는 엔진을 직접 실행할 때의 값이다.
+다음 옵션은 재현 모드에서만 사용하며 launch.py의 Terra 기본값은 `TERRA_WS`, `SKYDIVE_REQUEST_OVERLAP`, `SKYDIVE_NO_WAIT`, `SKYDIVE_NEWER_MOVE`, `SKYDIVE_REPLACE_QUEUED_MOVE`, `SKYDIVE_APPEND_HISTORY`, `SKYDIVE_LINE_TIMEOUT`, `RECENT_INPUT_TIMING` 활성화와 `SKYDIVE_REQUEST_INTERVAL_MS=250`, `SKYDIVE_HISTORY_MAX=2`, `SKYDIVE_ACCUMULATE_IMAGES=latest`다. 아래의 기본 OFF는 엔진을 직접 실행할 때의 값이다.
 
 | 옵션 | 바뀌는 부분 |
 |---|---|
@@ -170,12 +171,15 @@ launch.py의 줄 단위 DSL은 기본적으로 `INPUT_CONTRACT=skydive`를 사�
 | `SKYDIVE_LINE_TIMEOUT=1` | launch.py의 Terra 기본값. Terra 단일 추론에서 전송 호출부터 4초 안에 첫 줄 경계나 정상 종료를 받지 못하면 해당 요청을 중단하고 다음 관찰로 재판단한다. 보유 입력, 미완료 명령, 작업 결과나 상세 관찰이 있을 때는 적용하지 않는다. 중단된 응답은 빈 응답으로 기록하지 않는다. |
 
 | `SKYDIVE_ACCUMULATE_IMAGES=1` | 과거 관찰과 실행 중간 이미지를 시간순으로 누적한다. 빈 응답 뒤 다음 관찰과 그림·관찰 정보·지시문이 같고 capture_ms와 current_ms만 다르면 최신 관찰만 전송한다. 명령이나 메모를 남긴 턴, 화면이나 실행 결과가 달라진 관찰은 유지한다. 원본 대화 기록은 그대로 남긴다. 과거 이미지 예산은 600만 픽셀이며 각 턴의 화면 크기로 계산한다. 확대 턴의 중간 이미지도 확대 크기로 계산한다. 초과 시 오래된 그림과 해당 그림의 시각 라벨부터 제외하고 관찰 텍스트와 응답은 유지한다. 현재 요청의 새 그림 1~3장은 별도다. 이 예산은 실험용이며 실제 모델 토큰 한도나 Skydive 보존 정책을 의미하지 않는다. |
-| `SKYDIVE_NEWER_MOVE=1` | 요청 겹침을 함께 켰을 때만 작동한다. 캡처 당시 미완료 입력이 없고 키나 버튼을 누르지 않은 상태에서, 요청 중 추가된 입력이 모두 더 이른 요청과 프레임에서 나온 독립 이동이면 개수와 관계없이 최신 요청의 첫 이동을 허용한다. 앞선 이동이 대기 중이거나 실행 중이면 그 뒤에 예약하고 성공 확인 후에만 실행한다. 동일 좌표 중복과 사용자 개입 검사는 유지한다. 스트리밍 중 뒤따르는 명령은 별도로 보류하므로 이동만 실행될 수 있다. |
+| `SKYDIVE_NEWER_MOVE=1` | 요청 겹침을 함께 켰을 때만 작동한다. `0`이면 앞 이동이 접수되기 전에 만든 요청의 이동은 버리므로, 앞 이동을 아는 답만 목표를 바꾼다. 캡처 당시 미완료 입력이 없고 키나 버튼을 누르지 않은 상태에서, 요청 중 추가된 입력이 모두 더 이른 요청과 프레임에서 나온 독립 이동이면 개수와 관계없이 최신 요청의 첫 이동을 허용한다. 앞선 이동이 대기 중이거나 실행 중이면 그 뒤에 예약하고 성공 확인 후에만 실행한다. 동일 좌표 중복과 사용자 개입 검사는 유지한다. 스트리밍 중 뒤따르는 명령은 별도로 보류하므로 이동만 실행될 수 있다. |
 | `SKYDIVE_EARLY_OBSERVE=1` | 기본 OFF. Skydive 단일 추론에서 응답이 끝나면 여러 입력이 남아 있어도 직전 요청보다 새 프레임으로 다음 추론을 시작할 수 있다. 빈 응답 뒤에도 관찰을 이어간다. 캡처는 앞선 응답이 끝나기 전일 수 있다. `pending_at_capture`와 `pending_now`는 각각 캡처 당시와 요청 구성 당시의 미완료 입력 수다. `withheld_inputs`에는 직전 턴의 보류 대상과 이유를 담는다. 이미 제출한 명령은 유지하고 새 입력의 실행 전 검사도 유지한다. inspect, 절대시각 대기, 반복 복구, Qwen DSL의 클릭·해제 대기는 기존 규칙을 따른다. 병렬 요청 모드에는 적용되지 않는다. |
 | `SKYDIVE_RECHECK_EFFECT=1` | 기본 OFF. 이전 화면과 확인된 입력을 바탕으로 예상한 변화가 최신 화면과 일치하는지 비교하도록 안내한다. 빈 응답도 허용하며 별도 상태 기록이나 계획 출력을 요구하지 않는다. |
+| `TERRA_CODEX=/path/to/codex-direct` | 기본 OFF. API 키 대신 `codex-direct`의 `src/session.ts`로 ChatGPT 로그인을 써서 Terra를 호출한다. 공식 API가 아니며 ChatGPT 계정의 사용 한도를 쓴다. temperature와 출력 길이 제한은 보내지 않는다. `TERRA_CODEX_MODEL=gpt-6-luna`처럼 다른 모델을 고를 수 있다. |
+| `SKYDIVE_PREDICT_HOLD=1` | 기본 OFF. 입력 전에 결과를 예측하고, 보낸 뒤에는 예측이 맞는 동안 빈 답으로 기다리라는 일반 지침을 시스템 프롬프트에 영어로 넣는다. |
 | `SKYDIVE_REPLACE_QUEUED_MOVE=1` | 기본 OFF. `SKYDIVE_NEWER_MOVE=1` 조건을 통과한 새 이동이 접수되면 아직 시작하지 않은 단 하나의 대기 이동을 교체한다. 선행 성공을 기다리는 이동과 별도 실행 검사가 있는 경우는 교체하지 않는다. 실행 중인 이동은 기존대로 성공을 기다린다. |
 | `SKYDIVE_REQUEST_OVERLAP=1` | 새 프레임으로 최소 700ms 간격에 최대 두 추론 요청을 진행한다. 간격은 로컬 요청 작업을 시작하는 시점 기준이다. 진행 중인 응답은 다음 요청에 포함되지 않는다. 완료된 대화는 요청 번호순으로 정렬한다. 입력 이력이 바뀌면 기존 실행기가 늦은 제안을 보류할 수 있다. 기존 이동 보류 완화 옵션과 독립적이며 느린 추론 교체는 적용하지 않는다. |
-| `SKYDIVE_NO_WAIT=1` | 기본 OFF. 요청 겹침과 `SKYDIVE_NEWER_MOVE=1`을 함께 켰을 때, 버튼이나 키를 누르지 않은 이동은 앞선 이동의 완료나 앞선 응답의 종료를 기다리지 않는다. 더 최신 화면에서 나온 이동이 이기고, 늦게 도착한 이전 요청의 이동은 버린다. 클릭, 키, 드래그의 검사는 그대로다. |
+| `SKYDIVE_NO_WAIT=1` | 기본 OFF. 단일 추론에서는 클릭·키·드래그를 포함한 앞선 입력이 끝나지 않았어도 다음 추론을 시작하고 새 명령을 바로 접수한다. 접수한 명령은 순서대로 실행하며, 미완료 입력 수를 `pending_at_capture`와 `pending_now`로 알린다. 미완료 입력이 있을 때의 종료 선언은 보류한다. 모델이 마지막에 쓴 `wait ABSOLUTE_MS`는 기다린다. 요청 겹침과 `SKYDIVE_NEWER_MOVE=1`을 함께 켰을 때, 버튼이나 키를 누르지 않은 이동은 앞선 이동의 완료나 앞선 응답의 종료를 기다리지 않는다. 더 최신 화면에서 나온 이동이 이기고, 늦게 도착한 이전 요청의 이동은 버린다. 이때 클릭, 키, 드래그는 앞선 입력의 결과를 확인한 뒤 실행한다. 두 구조 모두 미완료 입력과 중복된 명령은 실행기가 그 줄만 빼고 나머지를 이어서 실행한다. 중복은 커서가 이미 향하는 곳으로의 이동, 같은 위치의 클릭, 같은 위치에서 시작한 같은 버튼의 드래그, 같은 키·텍스트·스크롤이다. |
+| `SKYDIVE_ADAPTIVE=1` | 기본 OFF. launch.py의 Terra 기본값 위에서 화면에 따라 추론 방식을 바꾼다. 화면이 멈춰 있으면 한 번에 하나씩 최근 관찰 6개로 추론한다(작업). 이때 `wait`나 빈 답이 오면 화면이 바뀌거나 2초가 지날 때까지 요청을 쉰다(관측). 자기 입력과 무관한 변화가 0.5초 이어지면 겹침 추론으로 바꿔 최근 관찰 2개를 보내고(추적), 간격은 가장 빠른 물체가 화면의 15%를 움직이는 시간과 새 변화가 생기는 주기의 절반 중 짧은 쪽으로 정하며(`SKYDIVE_REQUEST_INTERVAL_MS`보다 짧거나 답 하나가 걸리는 시간보다 길어지지 않고, 측정이 부족하면 가장 짧은 간격을 쓴다), 1초 동안 변화가 없으면 돌아온다. 요청에서 빠진 관찰의 답은 최근 100개까지 글자로 남기며, 추적 중에는 `plan` 줄이 있는 답만 남긴다. 앞선 입력의 실행 결과를 기다리지 않는다. 추적 중의 클릭, 키, 드래그만 예외로, 앞 입력의 결과 화면을 본 뒤 실행한다. 전환은 `pace`로 기록한다. |
 | `SKYDIVE_REQUEST_INTERVAL_MS=250` | 요청 겹침의 최소 간격(ms). 기본값은 700이고 이때 동시 추론은 2개까지다. 700보다 작으면 4개까지 보낸다. |
 | `SKYDIVE_HISTORY_MAX=2` | `SKYDIVE_APPEND_HISTORY=1`에서 최근 관찰을 이 수만큼만 보낸다. 0은 제한 없음(기본값). 요청이 잦을 때 분당 토큰 한도를 넘지 않게 한다. |
 | `TERRA_WS=1` | OpenAI Responses WebSocket으로 Terra 줄 DSL을 호출한다. 동시 요청마다 전용 연결을 쓰며 연결 4개를 미리 연다. `OPENAI_API_KEY`가 없으면 `LLM_API_KEY`를 쓴다. 연결이 끊기면 재연결하지 않고 세션을 끝낸다. |

@@ -3,6 +3,8 @@
 TERRA_WS_CHAIN=1 sends only new items on top of the last completed response.
 Each lane has its own connection and continues only its own last response, which is
 what that connection keeps. Overlapping responses on one connection arrived in bursts.
+TERRA_CODEX=/path/to/codex-direct sends through that project's session.ts (ChatGPT login)
+instead of the API key, with TERRA_CODEX_MODEL in place of Terra when set. That service takes neither temperature nor a token limit.
 ponytail: no reconnect; a dropped lane ends the session (server limit: 60 minutes).
 """
 import asyncio,json,os,time
@@ -62,6 +64,45 @@ class Response:
     def aiter_lines(self):
         return self.lines
 
+class CodexLane:
+    """One lane of codex_bridge.mjs with the parts of a WebSocket that Socket uses."""
+    def __init__(self,process,lane):
+        self.process,self.lane=process,lane
+        self.events=asyncio.Queue()
+
+    async def send(self,data):
+        self.process.stdin.write(('{"lane":'+json.dumps(self.lane)+',"body":'+data+'}\n').encode())
+        await self.process.stdin.drain()
+
+    async def close(self):
+        if self.process.returncode is None:self.process.kill()
+        await self.process.wait()
+
+    async def __aiter__(self):
+        while (event:=await self.events.get()) is not None:yield event
+
+async def codex_lanes(project,names):
+    process=await asyncio.create_subprocess_exec('node',str(Path(__file__).with_name('codex_bridge.mjs')),project,
+        stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,limit=16000000)
+    lanes={name:CodexLane(process,name) for name in names}
+    async def route():
+        try:
+            async for line in process.stdout:
+                e=json.loads(line)
+                lanes[e['lane']].events.put_nowait(json.dumps(e['event']))
+        finally:
+            for lane in lanes.values():lane.events.put_nowait(None)
+    lanes[names[0]].route=asyncio.create_task(route())  # keep a reference while the lanes live
+    return list(lanes.values())
+
+def codex_payload(payload):
+    """The same request in the form the ChatGPT backend accepts."""
+    system=[c if isinstance(c:=m['content'],str) else '\n'.join(p['text'] for p in c)
+            for m in payload['input'] if m['role']=='system']
+    body={k:v for k,v in payload.items() if k not in ('type','store','temperature','max_output_tokens')}
+    return dict(body,model=os.getenv('TERRA_CODEX_MODEL') or body['model'],service_tier='priority',instructions='\n\n'.join(system),
+                input=[m for m in payload['input'] if m['role']!='system'])
+
 class Socket:
     async def open(self,s):
         self.s=s
@@ -74,6 +115,16 @@ class Socket:
         self.completed=0
         self.freed=asyncio.Event()
         start=time.monotonic()
+        self.codex=os.getenv('TERRA_CODEX','')
+        if self.codex:
+            if os.getenv('TERRA_WS_CHAIN')=='1':raise ValueError('TERRA_CODEX does not support TERRA_WS_CHAIN')
+            found=await codex_lanes(self.codex,list(self.idle))
+        else:found=await self.connect_all()
+        self.sockets=dict(zip(self.idle,found))
+        self.readers={lane:asyncio.create_task(self.read(lane,ws)) for lane,ws in self.sockets.items()}
+        s.log('ws_open',elapsed_ms=round(1000*(time.monotonic()-start)),service='codex' if self.codex else 'api')
+
+    async def connect_all(self):
         headers={'Authorization':'Bearer '+openai_key()}
         found=await asyncio.gather(*(connect(URL,additional_headers=headers,compression=None,
                                              open_timeout=12,max_size=16000000) for _ in self.idle),
@@ -82,9 +133,7 @@ class Socket:
             for ws in found:
                 if ws not in failed:await ws.close()
             raise failed[0]
-        self.sockets=dict(zip(self.idle,found))
-        self.readers={lane:asyncio.create_task(self.read(lane,ws)) for lane,ws in self.sockets.items()}
-        s.log('ws_open',elapsed_ms=round(1000*(time.monotonic()-start)))
+        return found
 
     async def read(self,lane,ws):
         try:
@@ -140,6 +189,7 @@ class Socket:
         self.sent[sid],self.text[sid]=current,''
         rest,reason=increment(last,current) if os.getenv('TERRA_WS_CHAIN')=='1' else (None,'disabled')
         if rest is not None:payload.update(previous_response_id=last[0],input=rest)
+        if self.codex:payload=codex_payload(payload)
         data=json.dumps(payload,ensure_ascii=False,separators=(',',':'))
         self.s.log('ws_chain',step=step,chained=rest is not None,reason=reason,items=len(payload['input']),
                    bytes=len(data.encode()))

@@ -192,6 +192,67 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(obj['usage']['prompt_tokens'], 5)
         self.assertLessEqual(sent, received)
 
+    async def test_a_move_already_in_effect_is_not_a_format_error(self):
+        from scheduling import Duplicate
+        for skip, expected in ((Duplicate('same target'), None), (ValueError('bad move'), 'bad move')):
+            sock, ws = await self.open(auto='move1,2\n')
+            s = SimpleNamespace(compact_progress=True, parallel_dsl=True, log=Mock(), accept=Mock(side_effect=skip),
+                                observe_goal=Mock(), goal='test', decision=None, protocol_error=None)
+            channel = SimpleNamespace(s=s, socket=sock, attempt=1, chat=SimpleNamespace(integrated=True), before_input=None)
+            with patch.dict(os.environ, PARALLEL_DSL='1', INPUT_CONTRACT='skydive'):
+                await post(channel, 'chat/completions', body([user('a')]), 1)
+            self.assertEqual(s.protocol_error, expected)
+            self.assertEqual(any(c.args[0] == 'format_error' for c in s.log.call_args_list), expected is not None)
+
+
+FAKE_SESSION = """export const connect = () => ({
+  async *stream(body) {
+    if (body.input.at(-1).content === 'fail') throw Object.assign(new Error('limit'), { code: 'usage_limit_reached' });
+    yield { type: 'response.created' };
+    yield { type: 'response.output_text.delta', delta: JSON.stringify(body) };
+    yield { type: 'response.done', response: { id: 'r', usage: { input_tokens: 5, output_tokens: 2 } } };
+  },
+  close() {},
+});
+"""
+
+
+class Codex(unittest.IsolatedAsyncioTestCase):
+    async def test_requests_go_through_the_codex_direct_session(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'src').mkdir()
+            (Path(folder) / 'src/session.ts').write_text(FAKE_SESSION)
+            (Path(folder) / 'package.json').write_text('{"type":"module"}')
+            sock = terra_ws.Socket()
+            s = SimpleNamespace(log=Mock(), logfile=SimpleNamespace(closed=False))
+            # No API key is read on this path.
+            with patch.dict(os.environ, TERRA_CODEX=folder, TERRA_WS_CHAIN='0',
+                            TERRA_CODEX_MODEL='gpt-6-luna'), \
+                    patch.object(terra_ws, 'openai_key', side_effect=AssertionError):
+                await sock.open(s)
+
+                async def ask(text, step):
+                    request = dict(model='openai/gpt-6.1-terra', temperature=.3, max_tokens=50, messages=[
+                        dict(role='system', content='rules'), dict(role='user', content=text)])
+                    async with sock.stream(request, step) as response:
+                        return [json.loads(l[5:]) async for l in response.aiter_lines() if l != 'data:[DONE]']
+                try:
+                    replies = await asyncio.gather(*(ask(f'q{i}', i) for i in range(4)))
+                    for i, reply in enumerate(replies):
+                        sent = json.loads(reply[0]['choices'][0]['delta']['content'])
+                        self.assertEqual(sent['model'], 'gpt-6-luna')
+                        self.assertEqual(sent['instructions'], 'rules')
+                        self.assertEqual(sent['input'], [dict(role='user', content=f'q{i}')])
+                        self.assertEqual(sent['service_tier'], 'priority')
+                        self.assertFalse({'temperature', 'max_output_tokens'} & sent.keys())
+                        self.assertEqual(reply[-1]['usage']['prompt_tokens'], 5)
+                    with self.assertRaises(RuntimeError):
+                        await ask('fail', 5)
+                    self.assertEqual(s.log.call_args_list[-1].kwargs['code'], 'usage_limit_reached')
+                    self.assertTrue(await ask('after', 6))
+                finally:
+                    await sock.close()
+
 
 class Key(unittest.TestCase):
     def test_openrouter_key_is_never_sent_to_openai(self):

@@ -51,6 +51,19 @@ def output_rule():
             "Then send its commands one per line. One intent covers the whole gesture including move and release. "
             "An empty response is allowed. No other preamble or Markdown. "+MOVE_RULE)
 
+ESTIMATE_DELAY="""When timing matters, match a confirmed command to the earlier reply that issued it.
+Estimate observation-to-start delay as start_ms - capture_ms of that reply's source frame.
+This includes frame age, generation, transport and queueing. Count frame age only once.
+Compare recent unambiguous first commands across replies. Skip repeated confirmations
+and ambiguous matches. Later commands can also be delayed by earlier actions or sleeps.
+Treat recent delays as estimates. With no reliable matches, keep the delay unknown.
+"""
+MEASURED_DELAY="""When timing matters, use input_delay_ms. It is the measured median time from the capture of a screen
+to the start of the first command decided from it, over your recent replies. It already includes frame age,
+generation, transport and queueing. A first command from this screen takes effect at about capture_ms + input_delay_ms.
+Later commands can also be delayed by earlier actions or sleeps. When it is absent, the delay is unknown.
+"""
+
 def line_contract():
     if not skydive_mode():return CONTRACT
     pixels_json=os.getenv('QWEN_JSON')=='1'
@@ -79,16 +92,12 @@ stale_context means this proposal was skipped. Recheck the target and intent on 
 fresh screen before deciding whether to retry. Earlier inputs may have run.
 The result code pending_at_capture means a duplicate was skipped. Check the original input's result.
 
-When timing matters, match a confirmed command to the earlier reply that issued it.
-Estimate observation-to-start delay as start_ms - capture_ms of that reply's source frame.
-This includes frame age, generation, transport and queueing. Count frame age only once.
-Compare recent unambiguous first commands across replies. Skip repeated confirmations
-and ambiguous matches. Later commands can also be delayed by earlier actions or sleeps.
-Treat recent delays as estimates. With no reliable matches, keep the delay unknown.
-Use the latest image as the coordinate system. A move targets fixed coordinates.
+"""
+    measured=os.getenv('RECENT_INPUT_TIMING')=='1'
+    intro+=(MEASURED_DELAY if measured else ESTIMATE_DELAY)+f"""Use the latest image as the coordinate system. A move targets fixed coordinates.
 By the time input arrives, the target may have moved, disappeared or been replaced.
 Other inputs may take effect while you decide, even after this frame was captured.
-Compare changes across capture times. For a moving target, use the estimated delay
+Compare changes across capture times. For a moving target, use {'input_delay_ms' if measured else 'the estimated delay'}
 to choose a position useful when the input takes effect. Keep stable targets fixed.
 Before clicking or starting a drag, check what is likely to be under the cursor then.
 If the target is uncertain, get a fresh observation before committing.
@@ -99,6 +108,14 @@ Keep timing estimates internal and preserve the required output format.
 be visible now, even if you sent no command. Compare that expectation with the latest
 screen. If the evidence disagrees, revise the next action. If the expected change
 is on track, avoid unnecessary corrections. No written state or plan is required.
+"""
+    if os.getenv('SKYDIVE_PREDICT_HOLD')=='1':
+        intro+="""When an input sets something in motion, end the reply there and look at the next screen.
+Estimate direction and speed from the position and time differences between observations.
+Allow for rebounds at edges and obstacles when predicting where to meet a moving target.
+Predict the result before sending an input. After sending it, return an empty response while
+that prediction holds. Send another input only when a new screen contradicts the prediction
+and neither the current state nor a pending input can still reach the goal.
 """
     hybrid=hybrid_mode()
     idle="send only the JSON observation" if hybrid else "return an empty response"
@@ -113,6 +130,9 @@ is on track, avoid unnecessary corrections. No written state or plan is required
     sleep='{"action":"sleep"} or {"action":"sleep","ms":MS}' if pixels_json else 'sleep or sleep followed immediately by milliseconds'
     wait='{"action":"wait","deadline_ms":ABSOLUTE_MS}' if pixels_json else 'wait ABSOLUTE_MS'
     notes='For memo and history use {"action":"memo","value":"list"} or {"action":"history","value":"items"}. Put the arguments after the action name in value.\n' if pixels_json else ''
+    from pace import adaptive
+    rest=('If nothing needs doing now, '+idle+'. You are asked again when the screen changes, or after about 2 seconds.\n'
+          if adaptive() else '')
     return output_rule()+"\n"+intro+f"""Earlier replies show your intent. Check confirmed_commands and the latest
 image before repeating anything. Follow this syntax even if an earlier reply was invalid.
 A decision can require zero physical inputs.
@@ -121,7 +141,7 @@ If the current or pending input already covers the goal, or a changing scene nee
 another observation to choose safely, {idle}. This requests a fresh
 frame without moving, delaying the executor or releasing holds. After actions,
 end the reply instead of appending wait. Act promptly when useful work is ready.
-Only when the entire goal is visibly complete and no input is pending, {completion}
+{rest}Only when the entire goal is visibly complete and no input is pending, {completion}
 Use integer pixels of the current image, including after inspect. latest.screen is [width,height].
 Top left is (0,0). Stay below width and height. Move first, then click at the current cursor.
 Mouse commands (each on a separate line):

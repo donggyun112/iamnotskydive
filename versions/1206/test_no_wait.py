@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_input_contract as contract
-from scheduling import Replan
+from scheduling import Duplicate,Replan
 
 ON=dict(SKYDIVE_REQUEST_OVERLAP='1',SKYDIVE_NEWER_MOVE='1',SKYDIVE_REPLACE_QUEUED_MOVE='1',SKYDIVE_NO_WAIT='1')
 
@@ -30,6 +30,48 @@ class NoWait(contract.Contract):
         self.buf.finish(second)
         await self.drain()
         self.assertEqual([r['action']['x'] for r in self.s.history if r['status']=='ACK'][-1],33)
+
+    async def test_newer_move_off_keeps_the_sent_move_until_a_reply_knows_it(self):
+        with patch.dict(os.environ,dict(ON,SKYDIVE_NEWER_MOVE='0')):
+            (old,first),(blind,second)=self.two()
+            self.buf.submit(old,first,dict(action='move',x=11,y=20))
+            with self.assertRaises(Replan):self.buf.submit(blind,second,dict(action='move',x=33,y=20))
+            self.buf.finish(first)
+            self.buf.finish(second)
+            with self.assertRaises(Replan):self.buf.submit(blind,second,dict(action='move',x=33,y=20))
+            self.begin()                                        # this request lists the first move
+            self.buf.submit(self.v,self.turn,dict(action='move',x=44,y=20,independent=True))  # as wire.py sends it
+            self.assertEqual([r['action']['x'] for r in self.s.history],[11,44])
+
+    async def test_one_stalled_request_does_not_end_the_session(self):
+        for stalls,ends in ((1,False),(2,True)):
+            with self.subTest(stalls=stalls),patch.dict(os.environ,dict(ON,SKYDIVE_REQUEST_INTERVAL_MS='20')):
+                if self.s.history or stalls>1:await self.asyncSetUp()
+                s,seen=self.s,[]
+                class Channel:
+                    async def post(self,path,body,step):
+                        seen.append(step)
+                        if step<=stalls:raise TimeoutError
+                        await asyncio.sleep(.02)
+                        return dict(choices=[dict(message=dict(content=''))],stream_text=''),0,1
+                s.channel=Channel()
+                s.channel.chat=contract.Conversation(self.tmp.name,contract.compact_contract(),'test',None)
+                async def camera():
+                    while True:
+                        self.turn+=1
+                        s.frames.append(self.capture())
+                        s.changed.set()
+                        s.changed=asyncio.Event()
+                        await asyncio.sleep(.01)
+                import rolling
+                shots,loop=asyncio.create_task(camera()),asyncio.create_task(rolling.run(s))
+                await asyncio.sleep(.5)
+                done=loop.done()
+                for t in (shots,loop):t.cancel()
+                result=(await asyncio.gather(shots,loop,return_exceptions=True))[1]
+                self.assertEqual(done,ends,result)
+                if ends:self.assertIsInstance(result,TimeoutError)
+                else:self.assertGreater(len(seen),4)
 
     async def test_off_by_default(self):
         with patch.dict(os.environ,dict(ON,SKYDIVE_NO_WAIT='0')):
@@ -60,6 +102,108 @@ class NoWait(contract.Contract):
         s.history[0]=row('move')
         s.held=True
         self.assertIsNone(ready_frame(s,4,True))
+
+    async def test_single_inference_never_waits_for_results(self):
+        import rolling
+        for flag in ('0','1'):
+            with self.subTest(no_wait=flag),patch.dict(os.environ,dict(ON,SKYDIVE_REQUEST_OVERLAP='0',SKYDIVE_NO_WAIT=flag,
+                    SKYDIVE_ACCUMULATE_IMAGES='latest')):
+                await self.asyncSetUp() if self.s.history else None
+                s=self.s
+                pressed,release,second=asyncio.Event(),asyncio.Event(),asyncio.Event()
+                async def slow(**k):
+                    pressed.set()
+                    await release.wait()
+                self.page.mouse.down.side_effect=slow
+                seen=[]
+                class Channel:
+                    async def post(self,path,body,step):
+                        self.s.request_attempt=step
+                        if step==1:text='click'
+                        elif step==2:
+                            seen.append((getattr(self,'before_input',None),json.loads(body['messages'][-1]['content'][0]['text'])))
+                            text='move300,300\nclick\nkey Enter'
+                        else:
+                            second.set()
+                            await asyncio.sleep(10)
+                        if step==1 or flag=='1':
+                            for act in contract.parse(text):self.s.accept(step,act)
+                            if step==2:
+                                with self.assertRaises(Replan):self.s.accept(step,dict(action='done'))
+                        if step==1:await pressed.wait()
+                        return dict(choices=[dict(message=dict(content=text))],stream_text=text),0,1
+                channel=Channel()
+                channel.assertRaises=self.assertRaises
+                channel.chat=contract.Conversation(self.tmp.name,contract.compact_contract(),'test',None)
+                s.channel=channel
+                async def camera():
+                    while True:
+                        self.turn+=1
+                        s.frames.append(self.capture())
+                        s.changed.set()
+                        s.changed=asyncio.Event()
+                        await asyncio.sleep(.005)
+                shots=asyncio.create_task(camera())
+                loop=asyncio.create_task(rolling.run(s))
+                await asyncio.wait([loop,asyncio.create_task(second.wait())],timeout=2,return_when=asyncio.FIRST_COMPLETED)
+                if loop.done():await loop
+                before,meta=seen[0]
+                self.assertEqual(before is None,flag=='1')
+                self.assertEqual(meta.get('pending_now'),1 if flag=='1' else None)
+                self.assertEqual(s.history[0]['status'],'in flight')
+                self.assertEqual([r['action']['action'] for r in s.history],['click','move','click','key'] if flag=='1' else ['click'])
+                loop.cancel()
+                shots.cancel()
+                await asyncio.gather(loop,shots,return_exceptions=True)
+                self.page.mouse.down.side_effect=None
+                release.set()
+                await self.drain()
+                self.assertEqual({r['status'] for r in s.history},{'ACK'})
+                await self.stop_worker()
+
+    async def test_duplicates_are_dropped_one_line_at_a_time(self):
+        from test_parallel_dsl import Transport
+        cases=[('move100,100','move100,100\nclick',['move','click']),           # the click survives the repeated move
+               ('move100,100\nmove200,200','move100,100',['move','move','move']),  # going back is not a repeat
+               ('move100,100\nclick','move100,100\nclick\nkey Enter',['move','click','key']),
+               ('move100,100\nclick','move300,300\nclick',['move','click','move','click']),
+               ('move100,100\ndrag\nmove200,200\nrelease','move100,100\ndrag\nmove200,200\nrelease',
+                ['move','button_down','move','release','move','move','release']),  # no second press
+               ('key Enter','key Enter\nkey Tab',['key','key'])]
+        for first,second,expected in cases:
+            with self.subTest(first=first,second=second),patch.dict(os.environ,dict(ON,SKYDIVE_REQUEST_OVERLAP='0')):
+                await self.asyncSetUp() if self.turn else None
+                gate=asyncio.Event()
+                async def guard(page,act):await gate.wait()
+                self.s.command_hold=guard      # nothing finishes until the second reply was read
+                for reply in (first,second):
+                    self.begin()
+                    self.v.accept=lambda step,act:self.buf.submit(self.v,self.turn,act)
+                    await Transport().run_stream(reply+'\n',session=self.v)
+                    self.buf.finish(self.turn)
+                self.assertEqual([r['action']['action'] for r in self.s.history],expected)
+                gate.set()
+                await self.drain()
+                self.assertEqual({r['status'] for r in self.s.history},{'ACK'})
+                self.assertFalse(self.s.held)
+                await self.stop_worker()
+
+    @patch.dict(os.environ,ON)
+    async def test_overlap_can_move_back_to_an_earlier_target(self):
+        views=[]
+        for _ in range(4):         # four screens, all taken before any of the moves below
+            self.begin()
+            views.append((self.v,self.turn))
+        def reply(k,text):
+            self.v,self.turn=views[k]
+            self.submit(text)
+        reply(0,'move100,50')
+        reply(1,'move200,50')
+        with self.assertRaises(Duplicate):reply(2,'move200,50')
+        reply(3,'move100,50')
+        await self.drain()
+        self.assertEqual([r['action']['x'] for r in self.s.history][-1],100)
+        self.assertEqual(self.s.history[-1]['status'],'ACK')
 
     @patch.dict(os.environ,ON)
     async def test_interval_sets_pace_and_limit(self):

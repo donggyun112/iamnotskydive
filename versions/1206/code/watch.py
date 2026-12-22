@@ -4,7 +4,7 @@ from evidence import Effects
 from feedback import Feedback
 from goal_state import Goal,CONTRACT,Progress
 from temporal import Timeline
-from scheduling import dependency, Replan
+from scheduling import dependency, drops_one_line, Replan, Duplicate, DUPLICATES
 import asyncio as aio, base64, json, sys, time, re
 from pathlib import Path
 from datetime import datetime, timezone
@@ -186,7 +186,9 @@ class Session:
 
     def log(self,event,**data):
         record=dict(t=round(1000*(time.monotonic()-self.started)),event=event,**data)
-        if event=='ready' and self.timing_samples is not None and data['action']['action'] not in ('done','blocked'):
+        # Later commands of a Skydive reply also wait for its earlier ones, so only the first is a sample.
+        if (event=='ready' and self.timing_samples is not None and data['action']['action'] not in ('done','blocked')
+                and (not getattr(self,'skydive_input',False) or self.count==1)):
             self.timing_samples.append(dict(turn=data['turn'],step=data['step'],
                 capture_ms=round(1000*(self.source_view.at-self.started)),ready_ms=record['t']))
         if os.getenv("ROLLING_TRIAL")=="1":
@@ -413,6 +415,7 @@ class Session:
             status='withheld'
             if act['action']=='inspect' and isinstance(exc,Replan) and str(exc).startswith('Requested closer view'):
                 status='inspection'
+            if isinstance(exc,Duplicate):status='skipped'
             if act['action']=='defer' and str(exc)=='resolve on a post-input observation':
                 status='deferred'
             self.proposals.add(self,turn,act,status,str(exc))
@@ -484,7 +487,8 @@ class Session:
             self.log('stale_proposal',turn=turn,op=op,frame=self.timeline.last_major)
             raise Replan('newer screen needs a fresh decision')
         import prerequisite
-        if prerequisite.enabled():
+        from freefall_input import never_wait
+        if prerequisite.enabled() and not never_wait():
             # Ordered lines in one DSL response share a snapshot. Only earlier turns need new evidence.
             rows=self.history[self.boundary:self.prior] if getattr(self,'parallel_dsl',False) else self.history[self.boundary:]
             why=prerequisite.reason(rows,0,act)
@@ -498,7 +502,7 @@ class Session:
             step,reason=conflict
             self.wait_for=max(self.wait_for,step)
             self.log('replan',turn=turn,reason=reason,depends_on=step,action=act)
-            raise Replan(reason)
+            raise (Duplicate if reason in DUPLICATES and drops_one_line(self) else Replan)(reason)
         if op=='done' and not self.decision.complete and not self.completion_review:
             self.completion_review=dict(reason=act.get('intent',''),
                 outstanding=[c.model_dump() for c in self.decision.criteria if c.state!='met'])
