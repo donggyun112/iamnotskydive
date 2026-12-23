@@ -271,6 +271,8 @@ class Request(contract.Contract):
             text=contract.compact_contract()
             self.assertIn('while\nthat prediction holds',text)
             self.assertIn('There is always a delay',text)
+            for word in ('ball','bounce','rebound','paddle','landing','stroke'):    # the guidance must fit any task
+                self.assertNotIn(word,text.lower())
             self.assertTrue(text.isascii() or not any('\uac00'<=c<='\ud7a3' for c in text))
         with patch.dict(os.environ,dict(ON,SKYDIVE_PREDICT_HOLD='0')):
             self.assertNotIn('that prediction holds',contract.compact_contract())

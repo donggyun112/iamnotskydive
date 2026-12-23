@@ -112,12 +112,11 @@ screen. If the evidence disagrees, revise the next action. If the expected chang
 is on track, avoid unnecessary corrections. No written state or plan is required.
 """
     if os.getenv('SKYDIVE_PREDICT_HOLD')=='1':
-        intro+="""When an input sets something in motion, end the reply there and look at the next screen.
-Estimate direction and speed from the position and time differences between observations.
-Allow for rebounds at edges and obstacles when predicting where to meet a moving target.
-Predict the result before sending an input. After sending it, return an empty response while
-that prediction holds. Send another input only when a new screen contradicts the prediction
-and neither the current state nor a pending input can still reach the goal.
+        intro+="""Before sending an input, use the changes between observations to predict what the screen
+will show when it takes effect and what it will change. After sending it, leave it alone while
+that prediction holds. Act again only when the current state and pending inputs can no longer
+reach the goal, or to do remaining work that does not depend on a result you have not seen.
+When the next step depends on such a result, end the reply there and look at the next screen.
 """
     hybrid=hybrid_mode()
     idle="send only the JSON observation" if hybrid else "return an empty response"
