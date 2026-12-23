@@ -21,6 +21,26 @@ def conflicts(scope,act,pressed=False):
     if scope=='pointer':return starts_press(act) and not pressed
     return starts_press(act) or act['action'] in ('move','scroll','type','key','hold')
 
+TEXT_FIELD="""()=>{
+  let e=document.activeElement;
+  for(;;){
+    if(e&&e.shadowRoot&&e.shadowRoot.activeElement)e=e.shadowRoot.activeElement;
+    else if(e&&/^I?FRAME$/.test(e.nodeName)){
+      if(!e.contentDocument)return null;  // another origin, cannot tell
+      e=e.contentDocument.activeElement;
+    }else break;
+  }
+  if(!e)return false;
+  if(e.isContentEditable||e.ownerDocument.designMode==='on')return true;
+  if(e.nodeName==='INPUT')return !/^(button|checkbox|color|file|image|radio|range|reset|submit)$/.test(e.type)&&!e.readOnly;
+  return e.nodeName==='TEXTAREA'&&!e.readOnly;
+}"""
+
+async def text_field_focused(page):
+    """True or False, or None when it cannot be told. Never stops the typing."""
+    try:return await page.evaluate(TEXT_FIELD)
+    except Exception:return None
+
 class InterruptedInput(Exception):
     pass
 
@@ -224,6 +244,8 @@ async def send(s,act,record,ready):
         remaining=s.started+act['deadline_ms']/1000-time.monotonic()
         if remaining>0:await asyncio.sleep(remaining)
     elif op=='type':
+        if await text_field_focused(page) is False:record['text_field_focused']=False  # told to the model, still typed
+        check_input(record)
         # Real key presses, for pages that listen for keys. With a key held they would be shortcuts.
         write=page.keyboard.insert_text if getattr(s,'held_keys',{}) else page.keyboard.type
         await write(input_value(act))

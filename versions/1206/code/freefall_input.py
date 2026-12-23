@@ -75,6 +75,7 @@ def skydive_input(meta):
             entry=dict(start_ms=row['start_ms'],command=line)
             if os.getenv('QWEN_DSL')=='1' and row['action']['action']=='move':
                 entry['source_screen']=row['action'].get('image_size',[1000,1000])
+            if row.get('text_field_focused') is False:entry['text_field_focused']=False
             confirmed.append(entry)
         elif row.get('code')=='stale_context':
             if row.get('told'):continue
