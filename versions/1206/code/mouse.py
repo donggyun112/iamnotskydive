@@ -47,7 +47,7 @@ async def release_holds(s):
 def key_name(value):
     key=KEY_NAMES.get(str(value).lower())
     if key is None:raise ValueError('unsupported key')
-    return key.replace('ctrl+','Control+').replace('shift+','Shift+')
+    return key.replace('ctrl+','ControlOrMeta+').replace('shift+','Shift+')  # a Mac selects and undoes with Command
 
 def input_value(act):
     if act['action']=='key':return key_name(act['value'])

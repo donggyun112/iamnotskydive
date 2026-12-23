@@ -853,6 +853,12 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         s.accept.assert_not_called()
         self.assertIn('DSL',s.protocol_error)
 
+    async def test_ctrl_shortcuts_use_command_on_a_mac(self):
+        from mouse import key_name
+        self.assertEqual(key_name('ctrl+a'),'ControlOrMeta+a')      # Control+a does not select a field's text there
+        self.assertEqual(key_name('ctrl+shift+z'),'ControlOrMeta+Shift+z')
+        self.assertEqual(key_name('Enter'),'Enter')
+
     async def test_flush_only_complete_lines(self):
         s=await self.run_stream('move20,40\nclick')
         self.assertEqual(s.accept.call_count,2)

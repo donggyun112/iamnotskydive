@@ -154,6 +154,7 @@ async def adaptive_requests(s,one):
                 task.result()
             if s.stop:return s.stop
             pace.update(s)
+            if s.results:s.results.update(s)
             if s.frames and s.frames[-1] is not newest:newest,came=s.frames[-1],time.monotonic()
             if s.detail:
                 if active:
@@ -201,6 +202,8 @@ async def run(s):
     if adaptive():
         check_options()
         s.pace=Pace()
+    from results import Results,show_results,with_results
+    s.results=Results() if s.pace and show_results() else None
     buf=Buffer(s)
     s.parallel_dsl=os.getenv('PARALLEL_DSL')=='1'
     from parallel_dsl import skydive_mode
@@ -304,6 +307,9 @@ async def run(s):
             outgoing=dict(body,messages=split_observations(body['messages']))
             s.log('split_observations',step=i,messages=len(outgoing['messages']),
                   added=len(outgoing['messages'])-len(body['messages']))
+        if s.results and s.pace.state!='track' and (jpeg:=s.results.jpeg()):
+            outgoing=with_results(outgoing,jpeg)
+            (s.out/f'results-{i}.jpg').write_bytes(jpeg)
         try:
             if (os.getenv('SKYDIVE_LINE_TIMEOUT')=='1' and os.getenv('ROLLING_TRIAL')=='1'
                     and s.skydive_input and v.parallel_dsl and not state.get('detail_request')

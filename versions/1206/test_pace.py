@@ -11,7 +11,7 @@ ON=dict(SKYDIVE_ADAPTIVE='1',SKYDIVE_REQUEST_OVERLAP='1',SKYDIVE_NO_WAIT='1',SKY
 
 def session():
     s=SimpleNamespace(stop=None,detail=None,frames=[],history=[],finished=0,held=False,held_keys={},started=0,events=[],
-                      changed=asyncio.Event(),pace=pace.Pace())
+                      changed=asyncio.Event(),pace=pace.Pace(),results=None)
     s.log=lambda event,**k:s.events.append((event,k))
     return s
 
