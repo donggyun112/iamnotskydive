@@ -4,6 +4,7 @@ from evidence import Effects
 from feedback import Feedback
 from goal_state import Goal,CONTRACT,Progress
 from temporal import Timeline
+from saving import Rows
 from scheduling import dependency, drops_one_line, Replan, Duplicate, DUPLICATES
 import asyncio as aio, base64, json, sys, time, re
 from pathlib import Path
@@ -115,6 +116,7 @@ class Session:
         self.held_buttons=set()
         self.held_keys={}
         self.release_lock=aio.Lock()
+        self.planned={k:Rows() for k in ('history','proposal_history','journal')}
         self.user_inputs={}
     compact=staticmethod(compact)
     def snapshot(self,step,state,frame):
@@ -181,7 +183,8 @@ class Session:
         path=self.out/f'plan-{step}.json'
         if path.exists():
             path.rename(self.out/f'interrupted-{step}-{getattr(getattr(self,"channel",None),"attempt",0)}.json')
-        path.write_text(json.dumps(state,ensure_ascii=False))
+        # These lists only grow. Each file holds the rows that are new since the one before.
+        path.write_text(json.dumps(dict(state,**{k:self.planned[k].delta(state[k]) for k in self.planned if k in state}),ensure_ascii=False))
         jpg=getattr(frame,'full_jpg',None) or base64.b64decode(frame.pic)
         if getattr(self,'skydive_input',False) and hasattr(frame,'native_cursor'):
             jpg=pointer_image(jpg,state['latest']['cursor'],self.image_size)

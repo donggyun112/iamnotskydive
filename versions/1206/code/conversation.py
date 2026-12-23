@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from operate import api_key
+from saving import Rows,append,lines
 
 if os.getenv('INPUT_CONTRACT')=='skydive' and os.getenv('QWEN_DSL')!='1' and os.getenv('QWEN_JSON')!='1':
     MODEL, PROVIDER = 'openai/gpt-6.1-terra', 'OpenAI'
@@ -24,28 +25,38 @@ def fingerprint(obj):
     return hashlib.sha256(encode(obj)).hexdigest()
 
 
+def load(path):
+    """The whole conversation from its file, and the history rows its last line refers to."""
+    saved=Rows()
+    rows=lines(path) if path.exists() else []
+    if not rows:return None,saved
+    data=dict(rows[0],turns=[])
+    for row in rows[1:]:
+        data['turns'].append(dict(row['turn'],history=saved.apply(row['turn']['history'])))
+        data.update(row['data'])
+    if os.getenv('ROLLING_TRIAL')=='1':data['turns'].sort(key=lambda t:t['metrics']['step'])
+    return data,saved
+
 class Conversation:
     def __init__(self, folder, system, goal, asset):
         self.integrated=os.getenv('INTEGRATED')=='1'
         self.direct=os.getenv('DIRECT_COMMANDS')=='1'
         self.current_only=os.getenv('CURRENT_VIEW')=='1'
-        self.path = Path(folder) / 'conversation.json'
-        config = dict(version=1, model=MODEL, system=system, goal=goal, asset=asset)
-        if self.path.exists():
-            self.data = json.loads(self.path.read_bytes())
-            if self.data['config'] != config:
-                raise RuntimeError('different session configuration')
-        else:
+        self.path = Path(folder) / 'conversation.jsonl'
+        config = dict(version=2, model=MODEL, system=system, goal=goal, asset=asset)
+        self.data,self.saved = load(self.path)
+        if self.data is None:
             self.data = dict(config=config, session_id=str(uuid4()), turns=[])
-            self.commit()
+            append(self.path,encode({k:self.data[k] for k in ('config','session_id')}))
+        elif self.data['config'] != config:
+            raise RuntimeError('different session configuration')
 
-    def commit(self):
-        tmp = self.path.with_suffix('.tmp')
-        with tmp.open('wb') as f:
-            f.write(encode(self.data))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, self.path)
+    def commit(self,turn):
+        """Add one turn. Rewriting the whole conversation stopped everything else for longer and longer."""
+        history=self.saved.delta(turn['history'])
+        turn['history']=self.saved.rows
+        other={k:v for k,v in self.data.items() if k not in ('config','session_id','turns')}
+        append(self.path,encode(dict(turn=dict(turn,history=history),data=other)))
 
     def messages(self):
         result = [dict(role='system', content=self.data['config']['system'])]
@@ -191,10 +202,11 @@ class Conversation:
         else:
             continuation=[user,reply] if reply['content'] else ([user] if state.get('full_history') else [])
             next_prefix=fingerprint(archive+continuation)
-        turns.append(dict(patch_group=obj.get('patch_group'),full_history=bool(state.get('full_history')),sheet_size=self.data.get('sheet_size',1),current_only=self.current_only,user=user,assistant=reply,metrics=metrics,history=state['history'],
-                          next_prefix=next_prefix))
+        turn=dict(patch_group=obj.get('patch_group'),full_history=bool(state.get('full_history')),sheet_size=self.data.get('sheet_size',1),current_only=self.current_only,user=user,assistant=reply,metrics=metrics,history=state['history'],
+                          next_prefix=next_prefix)
+        self.commit(turn)
+        turns.append(turn)
         if os.getenv('ROLLING_TRIAL')=='1':turns.sort(key=lambda t:t['metrics']['step'])
-        self.commit()
         return raw,metrics
 
 
