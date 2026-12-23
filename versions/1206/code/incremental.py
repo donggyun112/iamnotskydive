@@ -61,6 +61,22 @@ class Buffer:
                 return False
         return True
 
+    def unpressed(self,v,a):
+        """The clicks this reply does not list were cancelled before the press, by a change its screen shows."""
+        from rolling import no_wait
+        s=self.s
+        if not (os.getenv('SKYDIVE_IGNORE_UNPRESSED')=='1' and no_wait() and getattr(s,'skydive_input',False)
+                and not s.held and not s.held_keys and not self.stale_dsl(v)):
+            return False
+        unseen=s.history[v.prior:len(s.history)-v.count]
+        if v.count:
+            # Nothing else may have been added since the first move was let through.
+            return len(unseen)==getattr(v,'passed',0) and a['action'] in ('move','click')
+        if a['action']!='move' or not any(r.get('press_skipped') for r in unseen):return False
+        return all(r.get('code')!='user_input' and (
+                       r['status']=='superseded' and r.get('changed_frame',0)<=v.source
+                       or r['status']=='ACK' and r['action']['action']=='move') for r in unseen)
+
     def update(self,v,i,plan):
         s=self.s
         if self.stale_dsl(v):return
@@ -103,7 +119,9 @@ class Buffer:
             s.log('obsolete',turn=i,frame=v.source,reason='effect_mismatch',action=a)
             raise StaleContext('review the latest evidence before terminating')
         changed=len(s.history)!=v.prior+v.count
-        if i<self.last or s.stop or (changed and not self.newer_move(v,i,a)):
+        newer=changed and self.newer_move(v,i,a)
+        unpressed=changed and not newer and self.unpressed(v,a)
+        if i<self.last or s.stop or (changed and not newer and not unpressed):
             s.log('obsolete',turn=i,revision=v.prior,current=len(s.history),action=a)
             error=Replan if s.stop else StaleContext
             raise error('a newer proposal or execution has changed the plan')
@@ -112,13 +130,19 @@ class Buffer:
             setattr(s,key,getattr(v,key))
         s.detail=v.detail
         s.protocol_error=None
-        if changed:
+        if unpressed:
+            # Check duplicates against the unseen inputs, not against this reply's own lines.
+            v.passed=len(s.history)-v.prior-v.count
+            s.prior=v.prior+v.passed
+            a=dict(a,independent=True)
+        if newer:
             # Include all intervening moves in dependency checks. Keep v.prior frozen
             # so a following click or drag cannot inherit this exception.
             s.prior=len(s.history)
             a=dict(a,independent=True)
         s.accept(i,a)
-        if changed:
+        if unpressed:s.log('ignored_unpressed',turn=i,frame=v.source,step=len(s.history),unseen=v.passed)
+        if newer:
             previous=s.history[-2]
             # Only retire a lone unstarted move after its replacement passed accept().
             if (previous['status']=='queued' and previous['step']==s.finished+1

@@ -1,7 +1,7 @@
 """Requests and moves that do not wait for earlier replies or moves (SKYDIVE_NO_WAIT=1)."""
 import asyncio,json,os,time,unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock,patch
 
 import test_input_contract as contract
 from scheduling import Duplicate,Replan
@@ -87,6 +87,70 @@ class NoWait(contract.Contract):
                 (old,first),(new,second)=self.two()
                 self.buf.submit(old,first,dict(action=held,x=11,y=20))
                 with self.assertRaises(Replan):self.buf.submit(new,second,dict(action=later,x=33,y=20))
+
+    async def blind(self,first='move100,100\nclick',cancel=True):
+        """A second reply, asked before the first one's click was cancelled and from the screen that cancelled it."""
+        if self.s.history:
+            await self.stop_worker()
+            await self.asyncSetUp()
+        s=self.s
+        (old,one),(new,two)=self.two()
+        s.reactive=True
+        s.frames.append(self.capture())
+        async def fresh(after):
+            s.timeline.last_major=new.source
+            return s.frames[-1]
+        s.fresh=fresh
+        with patch('redirect.changed_target',return_value=cancel):
+            for act in contract.parse(first):self.buf.submit(old,one,act)
+            self.buf.finish(one)
+            await self.drain()
+        return new,two
+
+    IGNORE=dict(ON,SKYDIVE_IGNORE_UNPRESSED='1')
+
+    @patch('redirect.pixels',Mock())
+    async def test_cancelled_click_does_not_drop_the_reply_that_saw_why(self):
+        for changed,ends,adaptive in ((False,'ACK','0'),(True,'superseded','0'),(False,'ACK','1')):
+            with self.subTest(changed=changed,adaptive=adaptive),patch.dict(os.environ,dict(self.IGNORE,SKYDIVE_ADAPTIVE=adaptive)):
+                new,turn=await self.blind()
+                self.page.mouse.down.assert_not_awaited()
+                with patch('redirect.changed_target',return_value=changed):
+                    for act in contract.parse('move400,400\nclick'):self.buf.submit(new,turn,act)
+                    self.buf.finish(turn)
+                    await self.drain()
+                self.assertEqual([(r['action']['action'],r['status']) for r in self.s.history],
+                                 [('move','ACK'),('click','superseded'),('move','ACK'),('click',ends)])
+                self.assertEqual(self.page.mouse.down.await_count,int(not changed))
+
+    @patch('redirect.pixels',Mock())
+    async def test_unseen_input_that_ran_still_drops_the_reply(self):
+        move=dict(action='move',x=400,y=400)
+        cases=[(dict(cancel=False),move,None,None),(dict(first='move100,100\nkey Enter'),move,None,None)]
+        cases+=[({},contract.parse(text)[0],None,None) for text in ('click','key Enter','drag','release')]
+        cases+=[({},move,row,None) for row in (dict(code='user_input'),dict(status='unconfirmed x'),dict(status='in flight'))]
+        cases+=[({},move,None,-1)]                              # its screen is older than the change
+        for setup,act,row,age in cases:
+            with self.subTest(setup=setup,act=act,row=row,age=age),patch.dict(os.environ,self.IGNORE):
+                new,turn=await self.blind(**setup)
+                if row:self.s.history[1].update(row)
+                if age:new.source+=age
+                with self.assertRaises(Replan):self.buf.submit(new,turn,act)
+        with patch.dict(os.environ,ON):                         # off by default
+            new,turn=await self.blind()
+            with self.assertRaises(Replan):self.buf.submit(new,turn,move)
+
+    @patch.dict(os.environ,IGNORE)
+    @patch('redirect.pixels',Mock())
+    async def test_reply_let_through_is_dropped_once_another_input_arrives(self):
+        new,turn=await self.blind()
+        self.buf.submit(new,turn,dict(action='move',x=400,y=400))
+        with self.assertRaises(Replan):self.buf.submit(new,turn,dict(action='key',value='Enter'))
+        self.buf.finish(turn)
+        self.begin()
+        self.buf.submit(self.v,self.turn,dict(action='move',x=700,y=700,independent=True))
+        self.buf.finish(self.turn)
+        with self.assertRaises(Replan):self.buf.submit(new,turn,dict(action='click'))
 
     @patch.dict(os.environ,ON)
     async def test_unfinished_move_does_not_delay_the_next_look(self):
