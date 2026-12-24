@@ -1,4 +1,4 @@
-# Terra 화면 제어 1206
+# I Am Not Skydive — Real-time Computer Use Agent
 
 launch.py의 Terra 기본 실행은 멈춘 화면에서는 한 번에 하나씩, 움직이는 화면에서는 최소 250ms 간격으로 겹쳐서 요청하며 앞선 응답이나 이동을 기다리지 않는다. 1201 엔진과 기존 Qwen 실행 경로도 보존한다. macOS, Python 3.12, Google Chrome 또는 Aside 환경을 기준으로 한다. Terra 기본 실행은 OpenAI, 나머지는 OpenRouter의 유료 API를 사용한다. OpenRouter로 Terra를 쓰려면 `TERRA_WS=0`을 지정한다.
 
