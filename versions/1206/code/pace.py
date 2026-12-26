@@ -1,9 +1,10 @@
 """Pick the request pace from the screen (SKYDIVE_ADAPTIVE=1).
 
-work: the screen is still. One request at a time, up to 6 observations.
+work: the screen is still. One request at a time.
 observe: still, and the model answered wait or nothing. Ask again once the screen changes.
-track: the screen keeps changing by itself. Overlapping requests, 2 observations.
+track: the screen keeps changing by itself. Overlapping requests.
        The faster things move, or the more often something new happens, the closer together they are.
+What one request may hold (input_limit) follows from the pace: the closer together requests are, the smaller they have to be.
 """
 import math
 import os
@@ -11,7 +12,8 @@ import statistics
 import time
 from collections import deque
 
-OBSERVATIONS=dict(work=6,track=2)
+PER_MINUTE=1_000_000  # input tokens the service accepts in a minute
+MOST=20_000    # input tokens of one request, however long the task
 SETTLE=.2      # seconds a finished input may still be changing the screen
 MOVING=.5      # this much uninterrupted change starts tracking
 STILL=1        # this much stillness ends it
@@ -48,9 +50,9 @@ class Pace:
         self.onsets=deque()  # times when something new began to change
         self.delay_ms=None
 
-    @property
-    def observations(self):
-        return OBSERVATIONS[self.state]
+    def input_limit(self,shortest):
+        gap=self.interval(shortest) if self.state=='track' else 60
+        return min(MOST,int(PER_MINUTE*gap/60))
 
     def update(self,s):
         for frame in [f for f in s.frames if f.n>self.seen]:
@@ -95,10 +97,11 @@ class Pace:
     def speed(self):
         """Measured, not assumed: None without 16 samples of motion and a known delay. 0 if 16 looks saw none."""
         looks=[v for _,v in tuple(self.speeds)]
-        speeds=sorted(v for v in looks if v)
+        speeds=[v for v in looks if v]
         if self.delay_ms is None or len(looks)<16:return None
         if not speeds:return 0
-        if len(speeds)>=16:return speeds[int(.9*(len(speeds)-1))]
+        # The fastest, not a typical one: something fast starts among slow things, and many looks miss it.
+        if len(speeds)>=16:return max(speeds)
 
     def interval(self,shortest):
         """Seconds between requests, up to one whole reply, which is one request at a time."""

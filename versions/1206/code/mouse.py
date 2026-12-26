@@ -7,9 +7,14 @@ KEYS=('Enter','Tab','Escape','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Spa
 KEY_NAMES={k.lower():k for k in KEYS}
 MODIFIERS=('Shift','Control','Alt','Meta')
 BUTTONS=('left','right','middle')
+MORE_KEYS=MODIFIERS+('Delete','PageUp','PageDown')+tuple(f'F{n}' for n in range(1,13))  # only offered by SKYDIVE_PROMPT
 HOLDS=MODIFIERS+tuple(k for k in KEYS if '+' not in k)
 
+def character(value):
+    return isinstance(value,str) and len(value)==1 and '!'<=value<='~'
+
 def hold_name(value):
+    if character(value) or value in MORE_KEYS:return value
     for name in HOLDS:
         if isinstance(value,str) and name.lower()==value.lower():return name
     raise ValueError('unsupported hold')
@@ -65,6 +70,7 @@ async def release_holds(s):
         if errors:raise errors[0]
 
 def key_name(value):
+    if character(value) or value in MORE_KEYS:return value
     key=KEY_NAMES.get(str(value).lower())
     if key is None:raise ValueError('unsupported key')
     return key.replace('ctrl+','ControlOrMeta+').replace('shift+','Shift+')  # a Mac selects and undoes with Command
@@ -97,7 +103,8 @@ async def send(s,act,record,ready):
     if s.held and op in ('down','click','drag','path'):raise ValueError('button already held')
     if not s.held and op=='up':raise ValueError('button already released')
     approach=None
-    if op=='click' and getattr(s,'reactive',False):
+    # Skydive mode runs every command the model sent. Its own previous click often changes how the next target looks.
+    if op=='click' and getattr(s,'reactive',False) and not getattr(s,'skydive_input',False):
         from redirect import Approach
         approach=s.approach=Approach(s,record,dest)
     trace=getattr(s,'trace_pointer',lambda event:None)
@@ -111,7 +118,8 @@ async def send(s,act,record,ready):
     async def move(target,follow=False):
         nonlocal tracking_frame
         start=s.cursor
-        n=max(1,math.ceil(math.dist(start,target)/16))
+        # Every step waits for the page, so short steps make a drag crawl. A straight line stays the same line.
+        n=max(1,math.ceil(math.dist(start,target)/(64 if getattr(s,'skydive_input',False) else 16)))
         duration=getattr(s,'min_move_ms',0)/1000
         interval=getattr(s,'move_interval_ms',16)/1000
         n=max(n,math.ceil(duration/interval))
@@ -144,14 +152,15 @@ async def send(s,act,record,ready):
             if i==1 and getattr(s,'decision_history',False):
                 s.log('move_ack',step=record['step'],xy=pos)
             if i<n:await asyncio.sleep(interval)
+    button={} if act.get('button','left')=='left' or op!='click' else dict(button=act['button'])
     async def press():
         check_input(record)
-        await mouse.down()
+        await mouse.down(**button)
         s.held=True
         trace("mousedown")
         s.log('pressed',step=record['step'],xy=s.cursor)
     async def release():
-        await mouse.up()
+        await mouse.up(**button)
         s.held=False
         trace("mouseup")
         s.log('released',step=record['step'],xy=s.cursor)
@@ -199,16 +208,16 @@ async def send(s,act,record,ready):
         await release_holds(s)
     elif op=='up':await release()
     elif op=='button_down':
-        button=act['button']
-        if button not in BUTTONS:raise ValueError('unsupported button')
-        if button not in s.held_buttons:
+        held=act['button']
+        if held not in BUTTONS:raise ValueError('unsupported button')
+        if held not in s.held_buttons:
             check_input(record)
-            await mouse.down(button=button)
-            s.held_buttons.add(button)
+            await mouse.down(button=held)
+            s.held_buttons.add(held)
             trace('mousedown')
             if record.get('scope')=='pointer':
-                await mouse.up(button=button)
-                s.held_buttons.discard(button)
+                await mouse.up(button=held)
+                s.held_buttons.discard(held)
                 trace('mouseup')
     elif op=='hold':
         key=hold_name(act['value'])
@@ -237,7 +246,7 @@ async def send(s,act,record,ready):
                     record['resolved_end']=list(actual)
                     s.feedback.points[-1]=actual
         finally:await release()
-    elif op=='scroll':await mouse.wheel(0,input_value(act))
+    elif op=='scroll':await mouse.wheel(max(-800,min(800,act.get('dx',0))),input_value(act))
     elif op=='wait':await asyncio.sleep(min(3,max(.1,float(act.get('ms',500))/1000)))
     elif op=='sleep':await asyncio.sleep(act['ms']/1000)
     elif op=='wait_until':

@@ -29,7 +29,6 @@ class ObservationBoundaryTest(unittest.TestCase):
     def test_invalid_observation_or_command_is_not_rescued(self):
         for wire in (MAC_OBSERVATION[:-1]+'click\n',
                      '{"future":[1]}click\n',
-                     MAC_OBSERVATION+'move1000,437\n',
                      MAC_OBSERVATION+'{"action":"click"}\n',
                      MAC_OBSERVATION+'not-a-command\n'):
             with self.subTest(wire=wire[-45:]), self.assertRaises(ValueError):

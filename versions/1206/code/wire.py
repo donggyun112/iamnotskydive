@@ -88,7 +88,11 @@ async def post(self,endpoint,body,step):
     previous=None;repeats=0
     if dsl:
         from parallel_dsl import Lines
-        parser=Lines(getattr(self.s,'image_size',(1000,1000)))
+        desk=getattr(self.s,'desk',None)
+        if desk:
+            from skydive_prompt import Commands
+            parser=Commands(self.s)
+        else:parser=Lines(getattr(self.s,'image_size',(1000,1000)))
     elif getattr(getattr(self,'chat',None),'integrated',False):
         from integrated_stream import Stream
         schema=body.get('response_format',{}).get('json_schema',{}).get('schema',{})
@@ -162,7 +166,7 @@ async def post(self,endpoint,body,step):
                     for act in parser.feed((delta or '')+'\n' if flush else delta):
                         if compact and act['action']!='observe':
                             physical={k:v for k,v in act.items() if k not in ('intent','prediction')} if dsl else act
-                            repeats=repeats+1 if physical==previous else 1
+                            repeats=repeats+1 if physical==previous and not getattr(parser,'desk',False) else 1
                             previous=physical
                             if (draining or repeats>=4) and hasattr(self.s,'proposals'):
                                 self.s.proposals.add(self.s,step,act,'skipped','prior command held' if draining else 'stream repetition')

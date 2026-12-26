@@ -37,8 +37,7 @@ elif profile=='parallel-dsl':
   # A light request every 250 ms. Nothing waits for an earlier reply or move, the newest screen wins.
   for name,value in dict(TERRA_WS='1',SKYDIVE_REQUEST_OVERLAP='1',SKYDIVE_NO_WAIT='1',SKYDIVE_NEWER_MOVE='1',
     SKYDIVE_REPLACE_QUEUED_MOVE='1',SKYDIVE_REQUEST_INTERVAL_MS='250',SKYDIVE_APPEND_HISTORY='1',SKYDIVE_HISTORY_MAX='2',
-    SKYDIVE_ACCUMULATE_IMAGES='latest',SKYDIVE_LINE_TIMEOUT='1',RECENT_INPUT_TIMING='1',
-    SKYDIVE_IGNORE_UNPRESSED='1').items():os.environ.setdefault(name,value)
+    SKYDIVE_ACCUMULATE_IMAGES='latest',SKYDIVE_LINE_TIMEOUT='1',RECENT_INPUT_TIMING='1').items():os.environ.setdefault(name,value)
   # Pace requests by the screen, unless this run chose another structure.
   if all(os.environ[name]=='1' for name in ('SKYDIVE_REQUEST_OVERLAP','SKYDIVE_NO_WAIT','SKYDIVE_APPEND_HISTORY')):
    for name in ('SKYDIVE_ADAPTIVE','SKYDIVE_PREDICT_HOLD'):os.environ.setdefault(name,'1')

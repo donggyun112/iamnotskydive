@@ -421,9 +421,8 @@ class Lines:
                     if not match:
                         match=re.fullmatch(r'move +([0-9]{1,6}) +([0-9]{1,6})',line)
                     if not match:raise ValueError('expected move followed by two pixel integers separated by one comma, no labels')
-                    x,y=map(int,match.groups())
                     w,h=self.image_size
-                    if x>=w or y>=h:raise ValueError('coordinate outside current image')
+                    x,y=min(int(match[1]),w-1),min(int(match[2]),h-1)  # a mouse stops at the edge of the screen
                     act=dict(action='move',x=x,y=y)
                     if (w,h)!=(1000,1000):act['image_size']=[w,h]
                 elif self.skydive and op=='click':

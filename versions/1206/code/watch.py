@@ -359,13 +359,7 @@ class Session:
                         record['code']='stale_context'
                     record['status']='superseded'
                     self.log('superseded',step=record['step'])
-                guard=getattr(self,'command_hold',None)
-                hold=await guard(self.p,act) if guard and record['status']!='superseded' else None
-                check_input(record)
-                if hold:
-                    record['status']='withheld: '+hold
-                    self.log('command_withheld',step=record['step'],reason=hold)
-                elif record['status']!='superseded':
+                if record['status']!='superseded':
                     if self.frames:self.effects.begin(record['step'],self.frames[-1])
                     if self.reactive and self.frames:self.feedback.begin(self,act)
                     await send(self,act,record,ready)
@@ -480,6 +474,7 @@ class Session:
             if len(self.history)<=self.boundary:raise ValueError('defer needs a preceding input')
             self.defer_intent(act['intent'],len(self.history),self.source,'dependent input')
             raise Replan('resolve on a post-input observation')
+        if op=='click' and act.get('button','left') not in BUTTONS:raise ValueError('unsupported button')
         if op in ('type','key') and not isinstance(act.get('value'),(str,int,float)):raise ValueError('missing value')
         if op in ('click','drag','move'):
             from mouse import xy

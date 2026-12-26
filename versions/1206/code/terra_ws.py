@@ -179,10 +179,12 @@ class Socket:
         if self.readers[sid].done():raise RuntimeError('WebSocket closed')
         del self.idle[sid]
         q=self.pending[sid]=asyncio.Queue()
-        payload=dict(type='response.create',model='gpt-6.1-terra',reasoning={'effort':'none'},
+        first=step==1  # A new task: think it through once. Every later request answers at once.
+        payload=dict(type='response.create',model='gpt-6.1-terra',reasoning={'effort':'high' if first else 'none'},
                      service_tier='fast',store=False,temperature=body['temperature'],
                      input=[message(m) for m in body['messages']])
-        if body.get('max_tokens'):payload['max_output_tokens']=body['max_tokens']
+        if first:del payload['temperature']  # not accepted together with reasoning
+        elif body.get('max_tokens'):payload['max_output_tokens']=body['max_tokens']  # would also count the reasoning
         current=payload['input']
         # Consumed here, so anything but a completed response means a full resend next time.
         last=self.last.pop(sid,None)
@@ -201,7 +203,7 @@ class Socket:
         """Translate events into the chat-completions SSE lines wire.post parses."""
         def line(**chunk):return 'data:'+json.dumps(chunk)
         while True:
-            e=await asyncio.wait_for(q.get(),20)
+            e=await asyncio.wait_for(q.get(),180 if step==1 else 20)  # silent while it thinks
             if e is None:raise RuntimeError('WebSocket closed')
             t=e['type']
             if t=='response.output_text.delta':

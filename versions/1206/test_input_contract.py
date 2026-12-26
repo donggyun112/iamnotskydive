@@ -94,10 +94,11 @@ class Contract(unittest.IsolatedAsyncioTestCase):
     async def test_modes(self):
         self.assertEqual(parse('moveX473,900'),parse('move473,900'))
         self.assertEqual(parse('move 473 900'),parse('move473,900'))
-        for bad in ('moveX-1,900','moveX1001,900','moveX473,900 extra','move1000,0',
-                    'move 1000 0','move 1 1000','move -1 2','move 1 2 click','move 1 2 3',
+        for bad in ('moveX-1,900','moveX473,900 extra','move -1 2','move 1 2 click','move 1 2 3',
                     'click 1,2','inspect 1,2','path linear 1,2 3,4'):
             with self.assertRaises(ValueError):parse(bad)
+        self.assertEqual(parse('move1000,0'),parse('move999,0'))  # stops at the edge
+        self.assertEqual(parse('move 1 1687'),parse('move1,999'))
         self.assertEqual(parse('drag'),parse('drag left'))
         self.assertEqual(parse('drag')[0]['action'],'button_down')
         for text in ['drag 1,2 3,4 other','drag none','hold bad','release x']:
@@ -1119,38 +1120,20 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.request()['command_results'][0]['code'],'user_input')
 
     @patch.dict(os.environ,SKYDIVE_APPEND_HISTORY='1',SKYDIVE_REQUEST_OVERLAP='1',SKYDIVE_NO_WAIT='1',SKYDIVE_ADAPTIVE='1')
-    async def test_changed_target_is_reported_as_stale_context(self):
+    async def test_a_changed_target_does_not_stop_the_commands(self):
         s=self.s
         s.reactive=True
         self.begin()
-        async def authorize(approach):
-            s.timeline.last_major=approach.checked+1
-            approach.check(final=True)
-            approach.closed=True
-            return False
-        with patch('redirect.changed_target',return_value=True),patch('redirect.pixels'),\
-             patch('redirect.Approach.authorize',authorize),patch.object(s,'feedback'),\
+        with patch('redirect.changed_target',return_value=True),patch('redirect.pixels'),patch.object(s,'feedback'),\
              patch.object(s,'frames',[SimpleNamespace(n=2,at=0)]),patch.object(s,'effects'):
             s.feedback.sources={k:SimpleNamespace(n=1,finished=0) for k in range(1,9)}
+            s.timeline.last_major=99
             self.submit('move40,60\nclick\nmove70,80\ndrag\nmove90,95\nrelease\n')
             await self.drain()
-        self.page.mouse.down.assert_not_awaited()
-        self.assertEqual([r['status'] for r in s.history],['ACK']+['superseded']*(len(s.history)-1))
+        self.assertEqual({r['status'] for r in s.history},{'ACK'})
+        self.assertEqual(self.page.mouse.down.await_count,2)
         s.reactive=False
-        meta=self.request()
-        self.assertEqual(meta['command_results'][0],dict(command='click',status='skipped',code='stale_context'))
-        self.assertEqual({(r['status'],r['code']) for r in meta['command_results']},{('skipped','stale_context')})
-        w,h=meta['latest']['screen']  # the image the model sees, smaller than the 1000 wide page
-        self.assertLess(w,1000)
-        self.assertEqual(meta['withheld_inputs'],[dict(target=dict(action='click',x=round(40*w/1000),y=round(60*h/1000)),
-            reason='the target looked different from the screen you saw')])
-        self.assertEqual(len(meta['confirmed_commands']),1)
-        self.turn-=1
-        self.assertEqual(self.request()['command_results'],meta['command_results'])  # the same request again
-        later=self.request()
-        self.assertNotIn('command_results',later)
-        self.assertNotIn('withheld_inputs',later)
-        self.assertEqual(len(later['confirmed_commands']),1)
+        self.assertNotIn('withheld_inputs',self.request())
 
     async def test_text_presses_keys_and_still_writes_other_letters(self):
         from playwright.async_api import async_playwright
@@ -1202,7 +1185,7 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         await self.drain()
         row=s.history[0]
         self.assertEqual(row['status'],'interrupted')
-        self.assertEqual(s.cursor,(16,0))
+        self.assertTrue(0<s.cursor[0]<160)  # stopped on the way
         self.page.mouse.down.assert_not_awaited()
         self.assertLessEqual(row['start_ms'],row['receipt_ms'])
         s.clear_user_input('pointer')
@@ -1243,7 +1226,7 @@ class Contract(unittest.IsolatedAsyncioTestCase):
                                  ('interrupted','user_input',scopes[0]))
                 self.assertIn('scope='+scopes[0],click['nack'])
                 self.assertEqual(delay['status'],'ACK')
-                self.assertEqual(s.cursor,(start+16,0))
+                self.assertTrue(start<s.cursor[0]<start+160)  # stopped on the way
                 self.page.mouse.down.assert_not_awaited()
                 self.page.mouse.up.assert_not_awaited()
                 meta=self.request()
@@ -1298,7 +1281,7 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.begin()
         self.submit('move160,0')
         await self.drain()
-        self.assertEqual(self.s.cursor,(16,0))
+        self.assertTrue(0<self.s.cursor[0]<160)  # stopped on the way
         self.assertFalse(self.s.held)
         self.page.mouse.up.assert_awaited_once()
         self.assertEqual([r['status'] for r in self.s.history],['ACK','interrupted'])

@@ -141,7 +141,8 @@ async def adaptive_requests(s,one):
     interval=int(os.getenv('SKYDIVE_REQUEST_INTERVAL_MS','250'))/1000
     if interval<=0:raise ValueError('SKYDIVE_REQUEST_INTERVAL_MS must be positive')
     active=set()
-    step=last=0
+    step=getattr(s,'resume_step',0)
+    last=0
     sent=asked_at=measured=came=0
     newest=measuring=None
     try:
@@ -155,6 +156,7 @@ async def adaptive_requests(s,one):
             if s.stop:return s.stop
             pace.update(s)
             if s.results:s.results.update(s)
+            if s.notes:s.notes.update(s)
             if s.frames and s.frames[-1] is not newest:newest,came=s.frames[-1],time.monotonic()
             if s.detail:
                 if active:
@@ -190,6 +192,7 @@ async def adaptive_requests(s,one):
                   interval_ms=round(1000*gap) if tracking else None)
             active.add(aio.create_task(one(step,frame),name=str(step)))
     finally:
+        if s.notes:await s.notes.close()
         if measuring:active.add(measuring)
         for task in active:
             if not task.done():task.cancel()
@@ -204,6 +207,11 @@ async def run(s):
         s.pace=Pace()
     from results import Results,show_results,with_results
     s.results=Results() if s.pace and show_results() else None
+    import result_notes
+    import skydive_prompt
+    s.desk=skydive_prompt.Desk(s.goal,s.out) if skydive_prompt.enabled() else None
+    if s.desk and not s.pace:raise ValueError('SKYDIVE_PROMPT needs SKYDIVE_ADAPTIVE=1')
+    s.notes=result_notes.Notes(lambda m:result_notes.ask(s.channel.socket,m)) if s.pace and result_notes.result_notes() else None
     buf=Buffer(s)
     s.parallel_dsl=os.getenv('PARALLEL_DSL')=='1'
     from parallel_dsl import skydive_mode
@@ -232,6 +240,10 @@ async def run(s):
         v.count=0
         def accept(turn,act):
             nonlocal task_result
+            if act['action']=='desk':
+                if s.notes:s.desk.parts(s.notes.tasks,s.notes.planned)
+                s.log('desk',turn=turn,op=act['op'],value=act['value'],result=s.desk.run(act,s.channel.chat.data['turns']))
+                return
             if s.skydive_input and act['action'] in ('memo','history'):
                 if s.stop or turn<buf.last or turn<latest_reply or task_result is not None:
                     raise Replan('newer turn already accepted')
@@ -250,7 +262,11 @@ async def run(s):
             active_turns=[])
         s.log('plan',step=i,frames=[f.n],revision=len(s.history),seq=len(s.journal),version=buf.version)
         v.snapshot(i,state,f)
+        if s.desk:
+            task_result=s.desk.taken() or None
+            state['told'],s.desk.told=s.desk.told,s.finished
         if task_result is not None:
+            if isinstance(task_result,dict) and 'image' in task_result:state['task_image']=task_result.pop('image')
             state['task_result']=task_result
             task_result=None
         observe=v.observe_goal
@@ -280,7 +296,9 @@ async def run(s):
             if s.skydive_input:state['input_delay_ms']=input_delay(s.timing_samples,state['history'],i)
             else:state['previous_input_timing']=previous_timing(s.timing_samples,state['history'],i)
         if s.pace:
-            state['observation_limit']=s.pace.observations
+            # The Skydive prompt expects every earlier screen where it was received.
+            if s.desk:state['observation_limit']=0
+            else:state['input_limit']=s.pace.input_limit(int(os.getenv('SKYDIVE_REQUEST_INTERVAL_MS','250'))/1000)
             s.pace.delay_ms=state.get('input_delay_ms')
         body=c.chat.prepare(i,state)
         if paired and os.getenv('FREEFALL_INPUT')=='1':
@@ -307,9 +325,14 @@ async def run(s):
             outgoing=dict(body,messages=split_observations(body['messages']))
             s.log('split_observations',step=i,messages=len(outgoing['messages']),
                   added=len(outgoing['messages'])-len(body['messages']))
+        if s.desk and s.notes:s.desk.parts(s.notes.tasks,s.notes.planned)
+        shown=s.notes.shown(tasks=not s.desk) if s.notes and s.pace.state!='track' else ''
+        if s.desk:
+            outgoing=skydive_prompt.on_wire(outgoing,s.desk,shown)
         if s.results and s.pace.state!='track' and (jpeg:=s.results.jpeg()):
             outgoing=with_results(outgoing,jpeg)
             (s.out/f'results-{i}.jpg').write_bytes(jpeg)
+        if shown and not s.desk:outgoing=result_notes.with_notes(outgoing,shown)
         try:
             if (os.getenv('SKYDIVE_LINE_TIMEOUT')=='1' and os.getenv('ROLLING_TRIAL')=='1'
                     and s.skydive_input and v.parallel_dsl and not state.get('detail_request')
@@ -345,12 +368,19 @@ async def run(s):
         if shared_db is not None:
             archive(shared_db,s.goal,obj.get('stream_text',raw))
         s.log('context',**metrics)
+        if s.notes and s.pace.state!='track':s.notes.add(s,i,f)
         if s.pace and i==latest_reply:s.pace.replied('' if raw is None else raw)
         if hasattr(v,'future') and not (v.parallel_dsl and v.boundary<v.prior and not v.count):
             buf.update(v,i,v.future)
             if i==buf.version:s.criteria=v.criteria
         s.reported_inputs=max(s.reported_inputs,v.boundary)
         if f.n>s.timeline.committed:s.timeline.commit(f.n)
+        if s.desk and s.desk.over and not s.stop:
+            # Commands sent before the last task was stopped still run.
+            while s.finished<len(s.history):await aio.sleep(.02)
+            from mouse import release_holds
+            await release_holds(s)
+            s.stop=s.desk.over
         return obj.get('repeat_cycle')
     if s.pace:return await adaptive_requests(s,one)
     if s.skydive_input and os.getenv('SKYDIVE_REQUEST_OVERLAP')=='1':

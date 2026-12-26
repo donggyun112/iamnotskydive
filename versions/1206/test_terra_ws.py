@@ -112,7 +112,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ids, [None, 'resp_1', 'resp_2', None, 'resp_4', None, None])
         self.assertEqual([texts(sent[i]) for i in (1, 2, 4)], [['b'], ['c'], ['e']])
         self.assertEqual(len(texts(sent[5])), 9)
-        self.assertEqual(sent[0]['max_output_tokens'], 768)
+        self.assertEqual(sent[1]['max_output_tokens'], 768)
         self.assertFalse(sent[0]['store'])
         self.assertNotIn('stream_id', sent[0])
 
@@ -171,6 +171,18 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('previous_response_id', second)
         self.assertEqual(texts(second), ['a', 'm', 'b'])
 
+    async def test_only_the_first_request_of_a_task_thinks(self):
+        sock, ws = await self.open(chain='0', auto='move1,1\n')
+        for step in (1, 2, 'note'):
+            async with sock.stream(body([user('goal')]), step) as response:
+                async for _ in response.aiter_lines():
+                    pass
+        first, *later = ws.sent
+        self.assertEqual(first['reasoning'], {'effort': 'high'})
+        self.assertFalse({'temperature', 'max_output_tokens'} & set(first))
+        for sent in later:
+            self.assertEqual((sent['reasoning'], sent['temperature'], sent['max_output_tokens']), ({'effort': 'none'}, 0, 768))
+
     async def test_unsupported_bodies_are_refused(self):
         sock, ws = await self.open()
         for bad in (body([user('a')], response_format={'type': 'json_schema'}),
@@ -210,6 +222,7 @@ FAKE_SESSION = """export const connect = () => ({
     if (body.input.at(-1).content === 'fail') throw Object.assign(new Error('limit'), { code: 'usage_limit_reached' });
     yield { type: 'response.created' };
     yield { type: 'response.output_text.delta', delta: JSON.stringify(body) };
+    yield { type: 'response.output_item.done', item: { type: 'message', id: 'm' + body.input.length } };
     yield { type: 'response.done', response: { id: 'r', usage: { input_tokens: 5, output_tokens: 2 } } };
   },
   close() {},
@@ -231,9 +244,9 @@ class Codex(unittest.IsolatedAsyncioTestCase):
                     patch.object(terra_ws, 'openai_key', side_effect=AssertionError):
                 await sock.open(s)
 
-                async def ask(text, step):
+                async def ask(text, step, history=()):
                     request = dict(model='openai/gpt-6.1-terra', temperature=.3, max_tokens=50, messages=[
-                        dict(role='system', content='rules'), dict(role='user', content=text)])
+                        dict(role='system', content='rules'), *history, dict(role='user', content=text)])
                     async with sock.stream(request, step) as response:
                         return [json.loads(l[5:]) async for l in response.aiter_lines() if l != 'data:[DONE]']
                 try:
@@ -246,6 +259,14 @@ class Codex(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(sent['service_tier'], 'priority')
                         self.assertFalse({'temperature', 'max_output_tokens'} & sent.keys())
                         self.assertEqual(reply[-1]['usage']['prompt_tokens'], 5)
+                    # The service's own item goes back in place of its text, so the session can send only what is new.
+                    said = (await ask('one', 7))[0]['choices'][0]['delta']['content']
+                    history = [dict(role='user', content='one'), dict(role='assistant', content=said + '\n')]
+                    sent = json.loads((await ask('two', 8, history))[0]['choices'][0]['delta']['content'])
+                    self.assertEqual(sent['input'], [history[0], dict(type='message', id='m1'), dict(role='user', content='two')])
+                    unknown = [dict(role='assistant', content='from another lane')]
+                    sent = json.loads((await ask('three', 9, unknown))[0]['choices'][0]['delta']['content'])
+                    self.assertEqual(sent['input'][0], unknown[0])
                     with self.assertRaises(RuntimeError):
                         await ask('fail', 5)
                     self.assertEqual(s.log.call_args_list[-1].kwargs['code'], 'usage_limit_reached')

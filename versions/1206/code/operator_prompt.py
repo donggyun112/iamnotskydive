@@ -6,6 +6,10 @@ import os
 POLICY = Path(__file__).resolve().parent / 'operator_policy' / 'AGENTS.md'
 
 def compose(contract):
+    import skydive_prompt
+    if skydive_prompt.enabled():
+        system=skydive_prompt.system()
+        return system,sha256(system.encode('utf-8')).hexdigest()
     policy = POLICY.read_text(encoding='utf-8').strip()
     if not policy:
         raise ValueError('Empty desktop operator policy')

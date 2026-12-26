@@ -11,7 +11,7 @@ ON=dict(SKYDIVE_ADAPTIVE='1',SKYDIVE_REQUEST_OVERLAP='1',SKYDIVE_NO_WAIT='1',SKY
 
 def session():
     s=SimpleNamespace(stop=None,detail=None,frames=[],history=[],finished=0,held=False,held_keys={},started=0,events=[],
-                      changed=asyncio.Event(),pace=pace.Pace(),results=None)
+                      changed=asyncio.Event(),pace=pace.Pace(),results=None,notes=None)
     s.log=lambda event,**k:s.events.append((event,k))
     return s
 
@@ -42,6 +42,13 @@ class Detect(unittest.TestCase):
     def test_still_or_blinking_screens_stay_in_work(self):
         self.assertEqual(set(self.play([0]*40)),{'work'})
         self.assertEqual(set(self.play(([1]+[0]*9)*6)),{'work'})
+
+    def test_closer_requests_are_smaller(self):
+        p=pace.Pace()
+        self.assertEqual(p.input_limit(.25),20000)          # still: one at a time
+        p.state='track'
+        self.assertEqual(p.input_limit(.25),4166)           # 240 a minute stay within a million tokens
+        with patch.object(p,'interval',return_value=5):self.assertEqual(p.input_limit(.25),20000)
 
     def test_own_input_is_not_motion(self):
         click=dict(action=dict(action='click'),status='in flight')
@@ -82,6 +89,9 @@ class Detect(unittest.TestCase):
         self.assertEqual(at(.3),.5)
         self.assertEqual(at(.01),.75)                        # one reply at a time
         self.assertEqual(at(.01,100),.25)
+        at(.14)
+        p.speeds.append((16,.6))                             # something fast starts after a slow while
+        self.assertEqual(p.interval(.25),.25)
         at(.01)
         p.onsets.extend(i*1.2 for i in range(5))             # slow motion, but something new every 1.2 s
         self.assertEqual(round(p.interval(.25),3),.45)       # what a 0.75 s reply leaves of that
@@ -210,26 +220,70 @@ class Loop(unittest.IsolatedAsyncioTestCase):
             COMPACT_PROGRESS='1',ROLLING_TRIAL='1',VISUAL_CONTROL='0',REACTIVE='0',SKYDIVE_ACCUMULATE_IMAGES='latest',
             SKYDIVE_DELTA_HISTORY='0',SKYDIVE_HISTORY_MAX='2',INPUT_CONTRACT='skydive')
 class Request(contract.Contract):
-    async def test_six_screens_then_two_and_the_text_stays(self):
-        with patch.dict(os.environ,ON):
+    async def test_input_stays_within_the_limit_and_history_brings_a_screen_back(self):
+        from freefall_input import tokens
+        from task_notes import lookup,parse_request
+        with patch.dict(os.environ,dict(ON,SKYDIVE_TASK_DB='')),patch('freefall_input.image_tokens',return_value=900):   # not real images
             chat=contract.Conversation(self.tmp.name,contract.compact_contract(),'test',None)
-            def ask(i,limit,text):
-                state=dict(self.begin(),observation_limit=limit)
+            sent=[]
+            def ask(i,limit,**more):
+                state=dict(self.begin(),input_limit=limit,**more)
                 body=chat.prepare(i,state)
-                chat.finish(i,state,body,dict(choices=[dict(message=dict(content=text))]),0,1)
-                images=sum(p['type']=='image_url' for m in body['messages'][1:] if m['role']=='user' for p in m['content'])
-                self.assertNotIn('observation_limit',json.loads(body['messages'][-1]['content'][0]['text']))
-                return images,[m['content'] for m in body['messages'] if m['role']=='assistant']
-            for i in range(1,9):images,said=ask(i,6,'plan code 7341' if i==1 else f'move{i},1')
-            self.assertEqual(images,6)
-            self.assertEqual(said,['plan code 7341']+[f'move{i},1' for i in range(2,8)])
-            for i in range(9,13):images,said=ask(i,2,f'move{i},1')
-            self.assertEqual(images,2)
-            self.assertIn('plan code 7341',said)
-            self.assertNotIn('move9,1',said)
+                chat.finish(i,state,body,dict(choices=[dict(message=dict(content=f'move{i},1'))]),0,1)
+                sent.append(json.dumps(body['messages'][:-1]))
+                self.assertNotIn('input_limit',body['messages'][-1]['content'][0]['text'])
+                return body['messages'],sum(map(tokens,body['messages']))
+            first,start=ask(1,10**6)
+            step=ask(2,10**6)[1]-start
+            limit=2*start+4*step                            # room for a few more, and half of it for two
+            sizes=[ask(i,limit)[1] for i in range(3,40)]
+            self.assertLessEqual(max(sizes),limit)
+            grew=sum(b.startswith(a[:-1]) for a,b in zip(sent,sent[1:]))
+            self.assertGreater(grew,len(sent)/2)            # mostly only the end changes, so the rest is cached
+            messages,_=ask(40,start+2*step)
+            seen=[m for m in messages if m['role']=='user']
+            self.assertEqual([sum(p['type']=='image_url' for p in m['content']) for m in seen][-2:],[1,1])
+            self.assertLessEqual(sum(p['type']=='image_url' for m in seen for p in m['content']),2)
+            found=lookup(self.s.out,chat,parse_request('history','item 1'))
+            self.assertEqual(found['items'][0]['output'],'move1,1')
+            image=found.pop('image')
+            self.assertEqual(image,[p for p in first[-1]['content'] if p['type']=='image_url'][-1])
+            messages,_=ask(41,start+2*step,task_result=found,task_image=image)
+            shown=[p for p in messages[-1]['content'] if p['type']=='image_url']
+            self.assertEqual((len(shown),shown[0]),(2,image))   # the recalled screen, then the latest one
+            self.assertIn('task_result',messages[-1]['content'][0]['text'])
+            self.assertEqual(sum(p['type']=='image_url' for m in messages if m['role']=='user' for p in m['content']),2)
+
+    async def test_a_line_keeps_the_place_of_an_old_screen(self):
+        from freefall_input import fit
+        picture='data:image/jpeg;base64,'+self.picture()
+        look=lambda i:dict(role='user',content=[dict(type='text',text=json.dumps(dict(observation_turn=i,capture_ms=i*100))),
+                                                dict(type='image_url',image_url=dict(url=picture))])
+        events=[m for i in range(1,11) for m in (look(i),dict(role='assistant',content=f'move{i},1'))]
+        kept=fit(dict(role='system',content='x'),events,6000)
+        self.assertEqual(len(kept),len(events))
+        self.assertEqual(json.loads(kept[0]['content'][0]['text']),dict(observation_turn=1,capture_ms=100,screen='no longer shown, history item 1 shows it again'))
+        self.assertEqual(kept[-4:],events[-4:])
+        events[1]=dict(role='assistant',content='move1,1\nplan first a, then b')
+        kept=fit(dict(role='system',content='x'),events,2500)
+        self.assertEqual(kept,[events[1]]+events[-4:])          # the plan outlives everything else
+
+    async def test_only_the_first_request_asks_for_a_plan(self):
+        with patch.dict(os.environ,ON),patch('freefall_input.image_tokens',return_value=900):
+            chat=contract.Conversation(self.tmp.name,contract.compact_contract(),'test',None)
+            for i in (1,2):
+                state=dict(self.begin(),input_limit=20000)
+                body=chat.prepare(i,state)
+                chat.finish(i,state,body,dict(choices=[dict(message=dict(content='move1,1'))]),0,1)
+                self.assertEqual('first screen of the task' in json.dumps(body['messages'][-1]),i==1)
+
+    def picture(self):
+        import base64,cv2,numpy as np
+        return base64.b64encode(cv2.imencode('.jpg',np.zeros((660,1024,3),np.uint8))[1]).decode()
 
     async def test_run_switches_state_and_rests(self):
-        with patch.dict(os.environ,ON),patch.object(pace,'RECHECK',30),patch.object(pace.Pace,'measure'):
+        with patch.dict(os.environ,ON),patch.object(pace,'RECHECK',30),patch.object(pace.Pace,'measure'),\
+             patch('freefall_input.image_tokens',return_value=900):
             s=self.s
             s.pace=None
             seen=[]
@@ -257,7 +311,7 @@ class Request(contract.Contract):
             loop=asyncio.create_task(rolling.run(s))
             await asyncio.sleep(1.2)
             if loop.done():await loop
-            self.assertEqual(seen,[('work',min(k,6)) for k in range(1,9)])   # eight looks, then rest
+            self.assertEqual(seen,[('work',k) for k in range(1,9)])   # eight looks, all within the limit, then rest
             moving=True
             await asyncio.sleep(1)
             if loop.done():await loop

@@ -47,9 +47,14 @@ def lookup(out, chat, act):
                                   (int(query),) if verb=='item' else ())
                 return matches(rows,verb,query)
         turns=chat.data['turns']
-        rows=((i+1,chat.data['config']['goal'],turns[i]['assistant']['content'])
+        number=[t.get('metrics',{}).get('step',i) for i,t in enumerate(turns,1)]
+        rows=((number[i],chat.data['config']['goal'],turns[i]['assistant']['content'])
               for i in reversed(range(len(turns))))
-        return matches(rows,verb,query)
+        found=matches(rows,verb,query)
+        if verb=='item' and found['items']:
+            screens=[p for p in turns[number.index(int(query))].get('user',{}).get('content',()) if p['type']=='image_url']
+            if screens:found['image']=screens[-1]  # the newest screen of that turn
+        return found
     with closing(sqlite3.connect(database(out))) as db, db:
         db.execute('CREATE TABLE IF NOT EXISTS notes (name TEXT PRIMARY KEY, body TEXT)')
         if verb in ('append','write'):db.execute('BEGIN IMMEDIATE')

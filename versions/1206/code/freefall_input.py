@@ -1,6 +1,10 @@
 """Build operator requests from current observations and recent input evidence."""
+import base64
+import io
 import json
+import math
 import os
+from functools import lru_cache
 
 
 def enabled():
@@ -133,7 +137,7 @@ def current(state):
     view={k:v for k,v in state.items() if k not in drop}
     rows=state['history']
     cut=state['receipts_before_capture']
-    recent=rows[max(0,cut-12):cut]+rows[cut:]
+    recent=rows[state.get('told',max(0,cut-12)):]
     import prerequisite
     if prerequisite.enabled():
         view['unobserved_inputs']=prerequisite.describe(rows,cut)
@@ -286,10 +290,65 @@ def compact_replies(history,repeat):
     redundant=set(indices[-size*repeat['cycles']:-size])
     return [m for i,m in enumerate(history) if i not in redundant]
 
+@lru_cache(maxsize=256)
+def image_tokens(url):
+    from PIL import Image
+    w,h=Image.open(io.BytesIO(base64.b64decode(url.split(',',1)[1]))).size
+    return int(math.ceil(w/32)*math.ceil(h/32)*1.3)
+
+def tokens(message):
+    """An estimate: about 960 were charged for a 1024x660 screen with its text."""
+    parts=message['content']
+    if isinstance(parts,str):return len(parts)//3+4
+    return sum(image_tokens(p['image_url']['url']) if p['type']=='image_url' else len(p['text'])//3+4 for p in parts)
+
+def place(message):
+    """What stays of an observation whose screen left the request. The hint is here, not in the system prompt:
+    one more line there made every first text about 180 ms later (28 paired requests)."""
+    meta=json.loads(message['content'][0]['text'])
+    turn=meta['observation_turn']
+    line=dict(observation_turn=turn,capture_ms=meta.get('capture_ms'),screen=f'no longer shown, history item {turn} shows it again')
+    return dict(role='user',content=[dict(type='text',text=json.dumps(line,separators=(',',':')))])
+
+def fit(system,events,limit):
+    """Keep one request within limit tokens. The newest two observations always stay.
+
+    Over the limit it comes down to half at once: in between only the end grows, so the beginning stays cached.
+    Oldest first, screens leave a line in their place. If that is not enough, the oldest lines and replies leave too."""
+    total=tokens(system)+sum(map(tokens,events))
+    if total<=limit:return events
+    screens=lambda m:m['role']=='user' and sum(p['type']=='image_url' for p in m['content'])
+    seen=[k for k,m in enumerate(events) if m['role']=='user']
+    first=seen[-1 if screens(events[seen[-1]])>1 else -2:][0]  # a recalled screen takes the place of the older one
+    old,new=events[:first],events[first:]
+    for k,m in enumerate(old):
+        if total<=limit//2:break
+        if screens(m):
+            old[k]=place(m)
+            total+=tokens(old[k])-tokens(m)
+    plan=next((m for m in reversed(old) if has_plan(m)),None)  # the newest plan stays
+    while old and total>limit//2:total-=tokens(old.pop(0))
+    if plan and not any(m is plan for m in old):old.insert(0,plan)
+    return old+new
+
+# Only with the first screen of a task. The thinking itself is not seen again, the line it leaves is.
+PLAN_FIRST="""This is the first screen of the task. Work out how to reach the whole goal before you act.
+End this reply, after its commands, with one line beginning with 'plan ': everything the finished result
+has to contain, and the steps in the order that avoids redoing work. Later replies see that line."""
+
+def has_plan(message):
+    return message['role']=='assistant' and any(l.startswith('plan') for l in message['content'].splitlines())
+
 def build(chat,step,state):
     from integrated_stream import prepare
+    recalled=state.pop('task_image',None)
+    limit_tokens=state.pop('input_limit',None)
     view=current(state)
     user=chat.observation_message(step,view,[])
+    if recalled:
+        latest=max(i for i,p in enumerate(user['content']) if p['type']=='image_url')
+        user['content'][latest:latest]=[dict(type='text',text='The screen of the history item in task_result:'),recalled,
+                                        dict(type='text',text='The latest screen:')]
     payload=prepare(chat,user,view)
     assert [m['role'] for m in payload['messages']]==['system','user']
     history=[]
@@ -304,7 +363,6 @@ def build(chat,step,state):
                 chat.event_checkpoint=chat.data.get('visual_checkpoint',0)
                 chat.events=visual_history(turns)
                 chat.reply_steps=[]
-                chat.kept=[]
             part=user['content'][0]
             meta=json.loads(part['text'])
             meta['observation_turn']=step
@@ -314,17 +372,17 @@ def build(chat,step,state):
             chat.reply_steps=[]
             chat.events.append(user)
             # Keep only the newest observations and the replies after them (0: all).
-            limit=state.get('observation_limit') or int(os.getenv('SKYDIVE_HISTORY_MAX','0'))
+            if limit_tokens:
+                if step==1:user['content'].append(dict(type='text',text=PLAN_FIRST))
+                chat.events=fit(payload['messages'][0],chat.events,limit_tokens)
+                payload['messages'][1:]=chat.events
+                return payload
+            limit=state['observation_limit'] if 'observation_limit' in state else int(os.getenv('SKYDIVE_HISTORY_MAX','0'))
             if limit<0:raise ValueError('SKYDIVE_HISTORY_MAX must not be negative')
             seen=[k for k,m in enumerate(chat.events) if m['role']=='user']
             if limit and len(seen)>limit:
-                if 'observation_limit' in state:
-                    # Screens leave the request, the text of the replies stays. While tracking only notes do.
-                    chat.kept+=[m for m in chat.events[:seen[-limit]] if m['role']=='assistant' and
-                                (limit>2 or any(line.startswith('plan ') for line in m['content'].splitlines()))]
-                    del chat.kept[:-100]  # ponytail: the oldest replies drop out, look them up with history
                 del chat.events[:seen[-limit]]
-            payload['messages'][1:]=chat.kept+chat.events
+            payload['messages'][1:]=chat.events
             return payload
         if os.getenv('QWEN_E')=='1':
             # Qwen/Qwen4-35B-A3B model card, non-thinking mode.

@@ -82,7 +82,7 @@ class Commands(unittest.TestCase):
             dict(action='move',x=1200,y=456,image_size=[1376,890]),dict(action='click')])
         self.assertEqual([a['action'] for a in parser.feed('{"action":"drag"}\n{"action":"release"}\n')],['button_down','release'])
         parser.finish()
-        for bad in ['move10,20','{"action":"move","x":1376,"y":0}','{"action":"click","x":0,"y":0}']:
+        for bad in ['move10,20','{"action":"click","x":0,"y":0}']:
             with self.assertRaises(ValueError):list(Lines((1376,890)).feed(bad+'\n'))
 
     @patch.dict('os.environ',INPUT_CONTRACT='skydive',PARALLEL_DSL='1',COMMAND_JSONL='0',
@@ -429,10 +429,10 @@ class Transport(unittest.IsolatedAsyncioTestCase):
 
     async def test_fast_move_preserves_held_and_timed_motion(self):
         from mouse import send
-        for held,ms,steps in [(False,0,1),(True,0,4),(False,20,5)]:
+        for held,ms,steps,skydive in [(False,0,1,False),(True,0,4,False),(False,20,5,False),(True,0,1,True)]:
             pointer=AsyncMock()
             s=SimpleNamespace(p=SimpleNamespace(mouse=pointer),cursor=(0,0),screen=(1000,1000),
-                held=held,parallel_dsl=True,started=0,min_move_ms=ms,move_interval_ms=4,log=Mock())
+                held=held,parallel_dsl=True,skydive_input=skydive,started=0,min_move_ms=ms,move_interval_ms=4,log=Mock())
             await send(s,command('move64,0'),dict(step=1),asyncio.get_running_loop().create_future())
             self.assertEqual(pointer.move.await_count,steps)
             self.assertEqual(s.cursor,(64,0))
