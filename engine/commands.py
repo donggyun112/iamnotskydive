@@ -1,0 +1,138 @@
+"""The commands a reply may contain, one per line. Nothing outside this file reaches the executor."""
+import re
+
+BUTTONS = ('left', 'right', 'middle')
+MODIFIERS = ('Shift', 'Control', 'Alt', 'Meta')
+KEYS = ('Enter', 'Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'Backspace',
+        'Home', 'End', 'ctrl+z', 'ctrl+a', 'ctrl+y', 'ctrl+shift+z', 'ctrl+shift+a')
+HOLDS = MODIFIERS + tuple(k for k in KEYS if '+' not in k)
+
+FORMAT = ("Send commands first, one per line, or an empty response. No preamble or Markdown. "
+          "For movement use move<column>,<row> "
+          "with each placeholder including its brackets replaced by an unsigned pixel integer. "
+          "Keep the comma. No labels or spaces.")
+
+
+def one_of(names, value, error):
+    for name in names:
+        if name.lower() == value.lower():
+            return name
+    raise ValueError(error)
+
+
+def playwright_key(name):
+    """A Mac undoes and selects with Command."""
+    return name.replace('ctrl+', 'ControlOrMeta+').replace('shift+', 'Shift+')
+
+
+def request(op, value):
+    """A memo or history line."""
+    verb, _, arg = value.strip().partition(' ')
+    arg = arg.strip()
+    if op == 'memo' and verb in ('read', 'write', 'append'):
+        name, _, text = arg.partition(' ')
+        if not re.fullmatch(r'[\w.-]{1,64}', name) or len(text) > 2048 or bool(text) != (verb != 'read'):
+            raise ValueError('expected memo read NAME or memo write/append NAME TEXT')
+        return dict(action=op, verb=verb, name=name, text=text)
+    if ((op, verb) in (('memo', 'list'), ('history', 'items')) and not arg
+            or verb == 'search' and 0 < len(arg) <= 256
+            or op == 'history' and verb == 'item' and re.fullmatch('[0-9]{1,15}', arg)):
+        return dict(action=op, verb=verb, text=arg)
+    raise ValueError('invalid memo or history request')
+
+
+def move(line, size):
+    match = (re.fullmatch(r'moveX?\s*([0-9]{1,6}),\s*([0-9]{1,6})', line)
+             or re.fullmatch(r'move +([0-9]{1,6}) +([0-9]{1,6})', line))
+    if not match:
+        raise ValueError('expected move followed by two pixel integers separated by one comma, no labels')
+    # A mouse stops at the edge of the screen.
+    return dict(action='move', x=min(int(match[1]), size[0]-1), y=min(int(match[2]), size[1]-1), size=tuple(size))
+
+
+def command(line, size):
+    op, _, value = line.partition(' ')
+    if line.startswith('move'):
+        return move(line, size)
+    if op == 'click':
+        if value:
+            raise ValueError('use move then click on a separate line')
+        return dict(action='click')
+    if op == 'path' or op == 'inspect' and value:
+        raise ValueError('use move for positions and inspect alone for detail')
+    if op == 'inspect':
+        return dict(action='inspect')
+    if op == 'drag':
+        if value and value not in BUTTONS:
+            raise ValueError('expected drag [left|right|middle]')
+        return dict(action='drag', button=value or 'left')
+    if line == 'release':
+        return dict(action='release')
+    if op == 'hold':
+        return dict(action='hold', value=one_of(HOLDS, value, 'unsupported hold'))
+    if op == 'key':
+        return dict(action='key', value=one_of(KEYS, value, 'unsupported key'))
+    if op == 'text' and value:
+        return dict(action='text', value=value[:500])
+    if op == 'scroll' and re.fullmatch(r'-?[0-9]{1,9}', value):
+        return dict(action='scroll', value=max(-800, min(800, int(value))))
+    if line.startswith('sleep'):
+        delay = line[5:] or '32'
+        if not re.fullmatch(r'[0-9]{1,5}(?:\.[0-9]+)?', delay) or float(delay) > 10000:
+            raise ValueError('expected sleep[MS] in 0..10000')
+        return dict(action='sleep', value=float(delay))
+    if op == 'wait':
+        if not re.fullmatch(r'[0-9]{1,15}(?:\.[0-9]+)?', value):
+            raise ValueError('expected wait ABSOLUTE_MS')
+        return dict(action='wait', value=float(value))
+    raise ValueError(FORMAT)
+
+
+class Lines:
+    """Turns streamed text into commands as soon as each line is complete.
+
+    done, memo and history wait in `last` until the whole reply has arrived."""
+    def __init__(self, size):
+        self.size = size  # of the image the coordinates refer to
+        self.pending = ''
+        self.count = 0
+        self.last = None
+        self.plan = False
+        self.over = False  # nothing may follow
+        self.line = None
+
+    def feed(self, text):
+        self.pending += text
+        while '\n' in self.pending:
+            line, self.pending = self.pending.split('\n', 1)
+            line = line.strip()
+            if not line:
+                continue
+            if self.over:
+                raise ValueError('unexpected extra line')
+            self.line = line
+            op, _, value = line.partition(' ')
+            if op in ('memo', 'history'):
+                if self.count or self.plan:
+                    raise ValueError('task lookup or update must stand alone')
+                self.last = request(op, value)
+                self.over = True
+            elif op == 'done' or line == 'wait':
+                if self.count:
+                    raise ValueError('status cannot follow actions')
+                if line == 'wait' and self.plan:
+                    raise ValueError('wait must stand alone')
+                if line == 'done':
+                    raise ValueError('expected wait or done EVIDENCE')
+                if op == 'done':
+                    self.last = dict(action='done', value=value)
+                self.over = True
+            elif op in ('plan', 'plan:') and value:
+                if self.plan:
+                    raise ValueError('use only one plan line')
+                self.plan = True  # stays in the reply, which later requests contain
+                self.over = bool(self.count)
+            else:
+                act = command(line, self.size)
+                self.count += 1
+                yield act

@@ -1,0 +1,33 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><title>격리된 실행 화면</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10191f;color:#e3eef2;font:15px system-ui}main{margin:auto;width:min(94vw,calc(83vh*1376/890),1376px)}header,footer{display:flex;align-items:center;gap:14px;height:7vh}b{color:#68f1df}span{margin-left:auto;font-variant-numeric:tabular-nums}section{position:relative;aspect-ratio:1376/890;background:#202e37}img,canvas{width:100%;height:100%;position:absolute}button{background:#c8f8ee;color:#0d292b;border:0;border-radius:8px;padding:8px 15px;font-weight:bold;cursor:pointer}input{flex:1;accent-color:#55dfcc}small{color:#ffc461}
+</style>
+<main><header><b id="state">실시간</b> 격리 화면 · 보기 전용 <small>● 누름</small><span id="info"></span></header><section><img id="screenShot"><canvas id="ink" width="1376" height="890"></canvas></section><footer><button id="again">다시 보기</button><input type="range" id="seek" min="0" value="0"><span id="elapsed"></span></footer></main>
+<script>
+const g=ink.getContext('2d'),events=[],frames=[]
+let live=true,playing=false,base=0,total=0,lastSrc='',nowMs=0
+function draw(t){
+ nowMs=t;seek.value=t;elapsed.textContent=(t/1000).toFixed(1)+'초'
+ const f=frames.findLast(f=>f[0]<=t)||frames[0]
+ if(f&&lastSrc!==f[1])screenShot.src=lastSrc=f[1]
+ const a=events.filter(e=>e.t<=t),p=a.at(-1);g.clearRect(0,0,ink.width,ink.height);if(!p)return
+ const clicks=a.filter(e=>e.kind==='mousedown')
+ info.textContent='('+p.x+', '+p.y+')　누름 '+clicks.length+'회'
+ const tail=a.filter(e=>e.t>=p.t-12000)
+ g.lineCap='round';g.lineJoin='round'
+ g.beginPath();for(const q of tail)g.lineTo(q.x,q.y)
+ for(const [w,c] of [[8,'#102331cc'],[4,'#26e1ff']]){g.strokeStyle=c;g.lineWidth=w;g.stroke()}
+ for(const q of clicks.slice(-6)){g.beginPath();g.arc(q.x,q.y,14,0,2*Math.PI);g.strokeStyle='#402304';g.lineWidth=7;g.stroke();g.strokeStyle='#ffb627';g.lineWidth=4;g.stroke()}
+ g.save();g.translate(p.x,p.y);g.beginPath();for(const [x,y] of [[0,0],[5,38],[14,27],[25,43],[33,38],[22,22],[36,21]])g.lineTo(x,y)
+ g.closePath();g.fillStyle='#fff';g.fill();g.lineWidth=3;g.strokeStyle='#111a27';g.stroke();g.restore()
+}
+function update(t,url,more){
+ events.push(...more);if(url)frames.push([t,url]);total=Math.max(total,t);seek.max=total;if(live)draw(t)
+}
+function play(){live=false;state.textContent='재생';playing=true;base=performance.now()-nowMs;again.textContent='일시 정지'}
+function pause(){playing=false;live=false;again.textContent='재생';state.textContent='기록'}
+again.onclick=()=>{if(playing)pause();else{if(nowMs>=total)nowMs=0;play()}}
+seek.oninput=()=>{pause();draw(+seek.value)}
+function tick(){if(playing){draw(Math.min(total,performance.now()-base));if(nowMs>=total){pause();again.textContent='다시 보기'}}requestAnimationFrame(tick)}tick()
+function replay(data){events.length=frames.length=0;events.push(...data.events);frames.push(...data.frames);seek.max=total=data.total;nowMs=0;play()}
+</script>

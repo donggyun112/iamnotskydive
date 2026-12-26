@@ -1,0 +1,206 @@
+import asyncio
+import contextlib
+import unittest
+
+from engine.session import Duplicate, Refused, Stale
+from tests.fakes import frame, reply, session
+
+CLICK, RELEASE, DRAG = dict(action='click'), dict(action='release'), dict(action='drag', button='left')
+
+
+def move(x, y=300):
+    return dict(action='move', x=x, y=y, size=(1024, 660))
+
+
+@contextlib.asynccontextmanager
+async def working(s):
+    task = asyncio.create_task(s.execute())
+    try:
+        yield
+        await s.queue.join()
+    finally:
+        task.cancel()
+
+
+class Carrying(unittest.IsolatedAsyncioTestCase):
+    async def test_picture_pixels_become_page_pixels(self):
+        s = session()
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            for act in (move(512, 330), CLICK, move(1023, 659)):
+                s.admit(r, act)
+        self.assertEqual(s.page.done, [('move', 688, 445), ('down', 'left'), ('up', 'left'), ('move', 1375, 889)])
+        self.assertEqual([h['status'] for h in s.history], ['ACK']*3)
+
+    async def test_a_drag_passes_through_the_points_between(self):
+        s = session()
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            for act in (move(100, 330), DRAG, move(200, 330), RELEASE):
+                s.admit(r, act)
+        xs = [d[1] for d in s.page.done if d[0] == 'move']
+        self.assertEqual((xs[0], xs[-1], len(xs)), (134, 269, 4))
+        self.assertEqual(s.page.done[-1], ('up', 'left'))
+        self.assertFalse(s.held_buttons)
+
+    async def test_holds_last_until_release(self):
+        s = session()
+        frame(s)
+        async with working(s):
+            s.admit(reply(s), dict(action='hold', value='Shift'))
+            await s.queue.join()
+            self.assertEqual(s.held_keys, ['Shift'])
+            s.owner = None
+            r = reply(s, 2, frame(s, 2))
+            s.admit(r, dict(action='text', value='a'))
+            s.admit(r, RELEASE)
+        self.assertEqual(s.page.done, [('down', 'Shift'), ('insert_text', 'a'), ('up', 'Shift')])
+
+    async def test_release_goes_on_after_a_failure(self):
+        s = session()
+        s.held_buttons, s.held_keys = {'left'}, ['Shift']
+        s.page.mouse.up = None
+        with self.assertRaises(TypeError):
+            await s.release()
+        self.assertEqual((s.held_buttons, s.held_keys), ({'left'}, []))
+
+    async def test_a_failure_stops_what_follows_but_not_a_release(self):
+        s = session()
+        s.page.broken = {'down'}
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            for act in (move(10), DRAG, move(20), RELEASE):
+                s.admit(r, act)
+        self.assertEqual([h['status'] for h in s.history], ['ACK', 'unconfirmed down failed', 'superseded', 'ACK'])
+
+    async def test_text_outside_a_field_is_typed_and_reported(self):
+        s = session()
+        s.page.focused = False
+        frame(s)
+        async with working(s):
+            s.admit(reply(s), dict(action='text', value='a'))
+        self.assertEqual((s.page.done, s.history[0]['text_field_focused']), ([('type', 'a')], False))
+
+    async def test_waits(self):
+        s = session()
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            s.admit(r, dict(action='wait', value=80))
+            s.admit(r, dict(action='sleep', value=30))
+            s.admit(r, dict(action='wait', value=20))
+        self.assertTrue(80 <= s.history[1]['start_ms'] <= s.history[2]['start_ms']-30)
+        self.assertLess(s.history[2]['end_ms']-s.history[2]['start_ms'], 10)
+
+
+class Admitting(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.addCleanup(lambda: self.s.trace.close())
+
+    async def test_the_newer_screen_wins(self):
+        s = self.s = session()
+        one, two = reply(s, 1, frame(s, 1)), reply(s, 2, frame(s, 2))
+        s.admit(one, move(100))
+        s.admit(two, move(200))  # without waiting for the older reply to end
+        self.assertEqual([h['status'] for h in s.history], ['superseded', 'queued'])
+        with self.assertRaises(Refused):
+            s.admit(one, move(110))
+        s.owner = None
+        with self.assertRaises(Stale):
+            s.admit(one, move(110))
+
+    async def test_a_running_move_has_to_work_before_its_replacement(self):
+        s = self.s = session()
+        one, two = reply(s, 1, frame(s, 1)), reply(s, 2, frame(s, 2))
+        s.admit(one, move(100))
+        s.history[0]['status'] = 'in flight'
+        self.assertTrue(s.admit(two, move(200))['needs_previous'])
+
+    async def test_only_moves_take_over(self):
+        for first, second in ((CLICK, move(200)), (move(100), CLICK), (DRAG, move(200))):
+            s = self.s = session()
+            one, two = reply(s, 1, frame(s, 1)), reply(s, 2, frame(s, 2))
+            s.admit(one, first)
+            s.owner = None
+            with self.assertRaises(Stale):
+                s.admit(two, second)
+        s = self.s = session()
+        one, two = reply(s, 1, frame(s, 1)), reply(s, 2, frame(s, 2))
+        s.held_buttons.add('left')
+        s.admit(one, move(100))
+        s.owner = None
+        with self.assertRaises(Stale):
+            s.admit(two, move(200))
+
+    async def test_the_same_input_is_not_sent_twice(self):
+        s = self.s = session()
+        r = reply(s, 1, frame(s, 1))
+        for act in (move(100), CLICK, dict(action='key', value='Enter')):
+            s.admit(r, act)
+        s.owner = None
+        for act in (CLICK, dict(action='key', value='Enter')):
+            with self.assertRaises(Duplicate):
+                s.admit(reply(s, 2, frame(s, 2)), act)
+        s.admit(reply(s, 2, frame(s, 2)), dict(action='key', value='Tab'))
+
+    async def test_a_double_click_is_two_clicks(self):
+        s = self.s = session()
+        r = reply(s, 1, frame(s, 1))
+        s.admit(r, CLICK)
+        s.admit(r, CLICK)
+        self.assertEqual(len(s.history), 2)
+
+    async def test_no_click_while_dragging(self):
+        s = self.s = session()
+        r = reply(s, 1, frame(s, 1))
+        s.admit(r, DRAG)
+        for count in (1, 2):
+            with self.assertRaisesRegex(Refused, 'send release'):
+                s.admit(r, CLICK)
+            self.assertEqual([x['count'] for x in s.repeated.values()], [count])
+        s.admit(r, RELEASE)
+        s.admit(r, CLICK)
+        self.assertFalse(s.repeated)
+
+    async def test_done_needs_the_result_and_the_current_scene(self):
+        s = self.s = session()
+        s.admit(reply(s, 1, frame(s, 1)), CLICK)
+        s.owner = None
+        done = dict(action='done', value='all there')
+        with self.assertRaises(Refused):
+            s.admit(reply(s, 2, frame(s, 2)), done)
+        s.history[0]['status'], s.finished = 'ACK', 1
+        s.last_major = 4
+        with self.assertRaises(Stale):
+            s.admit(reply(s, 3, frame(s, 3)), done)
+        s.admit(reply(s, 4, frame(s, 4)), done)
+        self.assertEqual(s.stop, 'done')
+
+    async def test_a_long_reply_is_read_on_once_there_is_room(self):
+        s = self.s = session()
+        r = reply(s, 1, frame(s, 1))
+        for i in range(4):
+            await s.room(r, CLICK)
+            s.admit(r, CLICK)
+        waiting = asyncio.create_task(s.room(r, CLICK))
+        await asyncio.sleep(.02)
+        self.assertFalse(waiting.done())
+        await s.room(r, RELEASE)
+        async with working(s):
+            await asyncio.wait_for(waiting, 1)
+
+    async def test_the_delay_is_the_median_of_first_commands(self):
+        s = self.s = session()
+        for n, delay in enumerate((900, 500, 700), 1):
+            r = reply(s, n, frame(s, n, at=s.started+n))
+            s.owner = None
+            s.admit(r, dict(action='sleep', value=n))['start_ms'] = n*1000+delay
+            s.admit(r, dict(action='sleep', value=n+.5))['start_ms'] = n*1000+9000
+            self.assertEqual(s.input_delay(), 700 if n == 3 else None)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,179 @@
+import asyncio
+import json
+import unittest
+
+from engine.requests import Reply
+from tests.fakes import Terra, frame, jpg, play, reply, requests, session, trace
+
+
+def state(messages):
+    """The facts of the newest screen in a request."""
+    return json.loads(messages[-1]['content'][0]['text'])
+
+
+async def answer(r, one, *texts):
+    async def arriving():
+        for text in texts:
+            yield text
+    await r.read(one, arriving())
+
+
+class Replies(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.s = session()
+        self.r = requests(self.s)
+        self.addCleanup(lambda: self.s.trace.close())
+        frame(self.s)
+
+    async def test_commands_go_out_while_the_reply_arrives(self):
+        async def arriving():
+            yield 'move10,20\ncli'
+            self.assertEqual([h['command'] for h in self.s.history], ['move10,20'])
+            yield 'ck'  # the last line needs no newline
+        one = reply(self.s)
+        await self.r.read(one, arriving())
+        self.assertEqual([h['command'] for h in self.s.history], ['move10,20', 'click'])
+        self.assertEqual((one.text, one.acted, one.format_error), ('move10,20\nclick', True, None))
+
+    async def test_a_format_error_keeps_what_ran_and_ends_the_reply(self):
+        one = reply(self.s)
+        await answer(self.r, one, 'move10,20\nNow I click\nclick\n')
+        self.assertEqual([h['command'] for h in self.s.history], ['move10,20'])
+        self.assertTrue(one.format_error)
+
+    async def test_a_duplicate_drops_one_line(self):
+        await answer(self.r, reply(self.s), 'move10,20\nclick\n')
+        self.s.owner = None
+        two = reply(self.s, 2, frame(self.s, 2))
+        await answer(self.r, two, 'move10,20\nmove30,40\n')
+        self.assertEqual([h['command'] for h in self.s.history], ['move10,20', 'click', 'move30,40'])
+
+    async def test_the_same_line_over_and_over_ends_the_reply(self):
+        one = reply(self.s)
+        await answer(self.r, one, 'scroll 5\n'*6)
+        self.assertEqual(len(self.s.history), 3)
+        self.assertIn('Repeated', one.format_error)
+
+    async def test_a_plan_alone_is_noticed(self):
+        one, two = reply(self.s), reply(self.s, 2)
+        await answer(self.r, one, 'plan paint the roof\n')
+        await answer(self.r, two, 'click\nplan paint the roof\n')
+        self.assertEqual((one.planned, two.planned), (True, False))
+
+    async def test_inspect_asks_for_the_closer_look(self):
+        one = reply(self.s)
+        await answer(self.r, one, 'inspect\nclick\n')
+        self.assertEqual((self.s.detail, self.s.history), (True, []))
+
+    async def test_a_slow_reply_is_told_later(self):
+        one, two = reply(self.s, 1), reply(self.s, 2, frame(self.s, 2))
+        await answer(self.r, two, 'move1,1\n')
+        self.s.owner = None
+        await answer(self.r, one, 'click\n')
+        self.assertEqual([(x['reply'], x['told'], x['stale']) for x in self.s.refused], [(1, 2, True)])
+
+    async def test_a_click_on_unseen_results_waits_for_them(self):
+        s = self.s
+        await answer(self.r, reply(s), 'click\n')
+        s.owner = None
+        two = reply(s, 2, frame(s, 2, finished=0), unseen=True)
+        reading = asyncio.create_task(answer(self.r, two, 'move5,5\n'))
+        await reading  # moves do not wait, but a move after a click is not decided on its result
+        self.assertEqual(len(s.history), 2)
+        s.owner = None
+        three = reply(s, 3, frame(s, 3, finished=0), unseen=True)
+        reading = asyncio.create_task(answer(self.r, three, 'drag\n'))
+        await asyncio.sleep(.02)
+        self.assertEqual(len(s.history), 2)
+        for row in s.history:
+            row['status'] = 'ACK'
+        s.finished = 2
+        frame(s, 4)
+        await asyncio.wait_for(reading, 1)
+        self.assertEqual(s.history[-1]['command'], 'drag')
+
+    async def test_a_click_on_unseen_results_is_dropped_when_the_scene_changed(self):
+        s = self.s
+        await answer(self.r, reply(s), 'click\n')
+        s.owner = None
+        two = reply(s, 2, frame(s, 2, finished=0), unseen=True)
+        s.history[0]['status'], s.finished, s.last_major = 'ACK', 1, 3
+        frame(s, 3)
+        await answer(self.r, two, 'drag\n')
+        self.assertEqual((len(s.history), s.refused[-1]['stale']), (1, True))
+
+    async def test_nothing_but_the_pointer_acts_on_unseen_results(self):
+        s = self.s
+        await answer(self.r, reply(s), 'move5,5\n')
+        s.owner = None
+        two = reply(s, 2, frame(s, 2, finished=0), unseen=True)
+        s.history[0]['status'], s.finished = 'ACK', 1
+        frame(s, 3)
+        for text in ('key Enter\n', 'done it is there\n'):
+            await asyncio.wait_for(answer(self.r, two, text), 1)
+        self.assertEqual((len(s.history), s.stop), (1, None))
+
+
+class Asking(unittest.IsolatedAsyncioTestCase):
+    async def test_a_task_from_start_to_end(self):
+        terra = Terra('move100,100\nclick\nplan then check\n', 'done the square is gone\n')
+        s, _ = await play(terra)
+        self.assertEqual(s.stop, 'done')
+        self.assertEqual([d[0] for d in s.page.done], ['move', 'down', 'up'])
+        first, second = terra.asked[0][1], terra.asked[1][1]
+        self.assertEqual(second[:2], first)  # what was sent stays the beginning of what is sent next
+        self.assertEqual([c['command'] for c in state(second)['confirmed_commands']], ['move100,100', 'click'])
+
+    async def test_a_still_screen_is_asked_about_one_at_a_time_and_rests(self):
+        terra = Terra(think=.05)
+        s, _ = await play(terra, seconds=1)
+        self.assertEqual(len(terra.asked), 1)
+        self.assertTrue(all(r['pace'] == 'work' for r in trace(s, 'request')))
+
+    async def test_a_moving_screen_overlaps_requests(self):
+        def moving(s):
+            x = iter(range(0, 1300, 10))
+
+            async def screenshot(**_):
+                await asyncio.sleep(.01)
+                return jpg(next(x, 0))
+            s.page.screenshot = screenshot
+        terra = Terra(think=1)
+        s, _ = await play(terra, seconds=2.6, prepare=moving)
+        asked = [r for r in trace(s, 'request') if r['pace'] == 'track']
+        self.assertGreaterEqual(max(r['under_way'] for r in asked), 2)
+        gaps = [b['t']-a['t'] for a, b in zip(asked, asked[1:])]
+        self.assertGreaterEqual(min(gaps), 240)
+
+    async def test_an_absolute_wait_pauses_requests(self):
+        terra = Terra('wait 600\n')
+        await play(terra, seconds=.5)
+        self.assertEqual(len(terra.asked), 1)
+
+    async def test_the_result_of_a_note_and_an_old_screen(self):
+        terra = Terra('memo write roof red\n', 'memo read roof\n', 'history item 1\n', 'done found\n')
+        await play(terra)
+        told = [state(m) for _, m in terra.asked]
+        self.assertEqual([t.get('task_result') for t in told[:3]], [None, dict(saved='roof', length=3), dict(name='roof', body='red')])
+        self.assertEqual(told[3]['task_result']['items'][0]['output'], 'memo write roof red\n')
+        self.assertEqual(sum(p['type'] == 'input_image' for p in terra.asked[3][1][-1]['content']), 2)
+
+    async def test_one_lost_reply_is_passed_over_two_are_not(self):
+        s, _ = await play(Terra(None, 'done fine\n'))
+        self.assertEqual(s.stop, 'done')
+        with self.assertRaises(TimeoutError):
+            r = requests(session())
+            r.stalled, r.terra = True, Terra(None)
+            f = frame(r.s)
+            await r.one(Reply(1, f, 0, 0, False, False), [], None)
+
+    async def test_the_model_is_told_what_was_wrong(self):
+        terra = Terra('Let me click\n', 'click\n', 'done yes\n')
+        await play(terra)
+        self.assertIn('previous_format_error', state(terra.asked[1][1]))
+        self.assertIn('format error', terra.asked[1][1][-1]['content'][-1]['text'])
+        self.assertNotIn('previous_format_error', state(terra.asked[2][1]))
+
+
+if __name__ == '__main__':
+    unittest.main()

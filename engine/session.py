@@ -1,0 +1,410 @@
+"""One task on one page: watches the screen, admits commands and carries them out in order.
+
+Watching, deciding and carrying out run side by side. None of them waits for the others."""
+import asyncio
+import base64
+import json
+import math
+import re
+import time
+from collections import deque
+from pathlib import Path
+from statistics import median
+
+from playwright.async_api import Error as PlaywrightError
+
+from .commands import MODIFIERS, playwright_key
+from .screen import Changes, Frame, decode
+
+STEP = 64        # pixels between two pointer positions while a button is down
+STEP_S = .004    # seconds between them
+MOST_WAITING = 4  # gestures that may wait for the executor. A longer reply is read on once there is room.
+ALIVE = ('queued', 'in flight', 'ACK')
+
+TEXT_FIELD = """()=>{
+  let e=document.activeElement;
+  for(;;){
+    if(e&&e.shadowRoot&&e.shadowRoot.activeElement)e=e.shadowRoot.activeElement;
+    else if(e&&/^I?FRAME$/.test(e.nodeName)){
+      if(!e.contentDocument)return null;  // another origin, cannot tell
+      e=e.contentDocument.activeElement;
+    }else break;
+  }
+  if(!e)return false;
+  if(e.isContentEditable||e.ownerDocument.designMode==='on')return true;
+  if(e.nodeName==='INPUT')return !/^(button|checkbox|color|file|image|radio|range|reset|submit)$/.test(e.type)&&!e.readOnly;
+  return e.nodeName==='TEXTAREA'&&!e.readOnly;
+}"""
+
+
+class Refused(ValueError):
+    """This command was not carried out. The model is told why and looks again."""
+
+
+class Stale(Refused):
+    """Decided on a screen or a plan that is no longer the current one."""
+
+
+class Duplicate(Refused):
+    """The same input is already on its way. Only this line is dropped, the reply is read on."""
+
+
+class Session:
+    def __init__(self, page, goal, out):
+        self.page, self.goal, self.out = page, goal, Path(out)
+        self.started = time.monotonic()
+        self.trace = (self.out/'trace.jsonl').open('w')
+        self.size = (page.viewport_size['width'], page.viewport_size['height'])
+        # screen
+        self.changes = Changes()
+        self.frames = deque(maxlen=90)
+        self.changed = asyncio.Event()
+        self.last_major = 0       # newest frame in which the scene changed
+        self.closing = False
+        self.detail = False       # the model asked for a closer look
+        self.detail_next = False  # the next capture is the closer look
+        # input
+        self.cursor = tuple(v//2 for v in self.size)
+        self.track = []           # pointer positions, for the viewer
+        self.held_buttons = set()
+        self.held_keys = []
+        self.history = []         # every admitted command, see enqueue
+        self.finished = 0         # how many of them have ended
+        self.ended = asyncio.Event()
+        self.queue = asyncio.Queue()
+        self.saved = []           # downloaded files
+        # decisions
+        self.stop = None
+        self.owner = None         # the reply whose commands are being admitted
+        self.asked = 0            # newest request
+        self.newest = 0           # newest reply that had a command admitted
+        self.refused = []         # commands that were not admitted
+        self.repeated = {}        # since the last admitted one: the newest refusal of each command and how many
+        self.format_error = None  # what stopped the newest reply
+        self.only_planned = False  # the newest reply was a plan without a command
+        self.samples = deque(maxlen=20)  # first command of each reply. Replaced moves never start and do not count.
+
+    def ms(self, at=None):
+        return round(((time.monotonic() if at is None else at)-self.started)*1000)
+
+    def log(self, event, **data):
+        if not self.trace.closed:
+            print(json.dumps(dict(t=self.ms(), event=event, **data), ensure_ascii=False), file=self.trace, flush=True)
+
+    # Watching
+
+    def inputs(self):
+        running = self.finished < len(self.history) and self.history[self.finished]['status'] == 'in flight'
+        return dict(cursor=self.cursor, pressed=bool(self.held_buttons), running=running, finished=self.finished)
+
+    async def observe(self):
+        n = 0
+        while not self.closing:
+            n += 1
+            at, start = time.monotonic(), self.inputs()
+            modifiers = [k for k in self.held_keys if k in MODIFIERS]
+            closer = self.detail_next and self.finished == len(self.history)
+            jpg = await self.page.screenshot(type='jpeg', quality=78, timeout=4000)
+            rtt = round((time.monotonic()-at)*1000, 3)
+            full = None
+            if closer:
+                self.detail_next = False
+                try:
+                    full = await asyncio.wait_for(self.closer_look(), 4)
+                except (PlaywrightError, TimeoutError, ValueError) as error:
+                    self.log('detail_failed', frame=n, reason=str(error)[:200])
+            pixels, major = await asyncio.to_thread(self.changes.compare, jpg, start, self.inputs())
+            if major:
+                self.last_major = n
+            self.frames.append(Frame(n=n, at=at, jpg=jpg, size=self.size, cursor=start['cursor'],
+                                     finished=start['finished'], modifiers=modifiers, rtt_ms=rtt, pixels=pixels, full=full))
+            self.log('frame', n=n, pixels=pixels)
+            self.changed.set()
+            self.changed = asyncio.Event()
+            await asyncio.sleep(.025)
+
+    async def closer_look(self):
+        cdp = await self.page.context.new_cdp_session(self.page)
+        try:
+            view = (await cdp.send('Page.getLayoutMetrics'))['cssVisualViewport']
+            clip = dict(x=view['pageX'], y=view['pageY'], width=self.size[0], height=self.size[1], scale=1)
+            data = await cdp.send('Page.captureScreenshot', dict(format='jpeg', quality=95, clip=clip, captureBeyondViewport=False))
+        finally:
+            await cdp.detach()
+        jpg = base64.b64decode(data['data'])
+        if decode(jpg).shape[1::-1] != self.size:
+            raise ValueError('unexpected size')
+        return jpg
+
+    async def fresh(self, after):
+        while not self.frames or self.frames[-1].at < after:
+            await self.changed.wait()
+        return self.frames[-1]
+
+    # Admitting
+
+    def refuse(self, reply, act, status, reason, stale=False):
+        row = dict(reply=reply.n, action=act['action'], status=status, reason=reason, stale=stale,
+                   told=max(reply.n, self.asked))  # a slower reply may end after another request was already sent
+        self.refused.append(row)
+        self.log('refused', **row)
+        if status == 'withheld':
+            key = json.dumps(act, sort_keys=True)
+            count = self.repeated[key]['count']+1 if key in self.repeated else 1
+            self.repeated.pop(key, None)  # newest last
+            self.repeated[key] = dict(target=act, count=count, reason=reason, reply=reply.n)
+        elif status != 'skipped':
+            self.repeated.clear()
+
+    def only_moves(self, rows):
+        """Without a hold, moves do not depend on each other: only the newest target matters."""
+        return (not self.held_buttons and not self.held_keys
+                and all(r['action'] == 'move' and r['status'] in (*ALIVE, 'superseded') for r in rows))
+
+    def newer_move(self, reply, act):
+        """Whether this move was decided on a newer screen than everything admitted since its request, all moves too."""
+        since = self.history[reply.prior:]
+        if (act['action'] != 'move' or reply.count or not since
+                or not self.only_moves(self.history[reply.boundary:])):
+            return False
+        for i, row in enumerate(since, reply.prior):
+            if row['follows'] or row['reply'] >= reply.n or row['frame'] >= reply.frame.n:
+                return False
+            if i > reply.prior and self.history[i-1]['status'] not in ('ACK', 'superseded') and not row['needs_previous']:
+                return False
+        return True
+
+    def full(self, reply, act):
+        waiting = sum(r['action'] in ('click', 'drag', 'key', 'text', 'scroll', 'hold') and r['status'] != 'superseded'
+                      for r in self.history[self.finished:])
+        return waiting >= MOST_WAITING and act['action'] != 'release'
+
+    async def room(self, reply, act):
+        while not self.stop and self.owner == reply.n and self.full(reply, act):
+            await self.ended.wait()
+
+    def admit(self, reply, act):
+        """Queue one command of a reply, or raise Refused."""
+        newer = self.newer_move(reply, act)
+        if self.owner not in (None, reply.n) and not (newer and self.owner < reply.n):
+            raise Refused('another response is streaming an input sequence')
+        if self.full(reply, act):
+            raise Refused('observe queued gestures before extending this sequence')
+        if self.stop:
+            raise Refused('the task has ended')
+        if reply.n < self.newest or not newer and len(self.history) != reply.prior+reply.count:
+            raise Stale('a newer proposal or execution has changed the plan')
+        self.newest = reply.n
+        self.detail = False
+        self.format_error = None
+        prior = len(self.history) if newer else reply.prior
+        if act['action'] == 'inspect':
+            self.detail = True
+            reason = 'Requested closer view of the full screen.'
+            self.refuse(reply, act, 'inspection', reason)
+            raise Refused(reason)
+        target = self.target(act)
+        try:
+            self.check(reply, act, target, prior)
+        except Duplicate as error:
+            self.refuse(reply, act, 'skipped', str(error))
+            raise
+        except Refused as error:
+            self.refuse(reply, act, 'withheld', str(error), stale=isinstance(error, Stale))
+            raise
+        self.repeated.clear()
+        reply.count += 1
+        if act['action'] == 'done':
+            self.stop = 'done'
+            self.log('done', reply=reply.n, evidence=act['value'])
+            return None
+        row = self.enqueue(reply, act, target)
+        if newer:
+            previous = self.history[-2]
+            # A lone move that has not started gives way to its replacement.
+            if previous['status'] == 'queued' and previous['step'] == self.finished+1 and not previous['needs_previous']:
+                previous['status'] = 'superseded'
+            elif previous['status'] != 'ACK':
+                row['needs_previous'] = True
+        self.owner = reply.n
+        return row
+
+    def target(self, act):
+        """Where on the page a move or click lands."""
+        if act['action'] == 'move':
+            return tuple(min(s-1, round(act[k]*s/v)) for k, s, v in zip('xy', self.size, act['size']))
+        if act['action'] == 'click':
+            waiting = [r for r in self.history[self.finished:] if r['action'] == 'move' and r['status'] in ('queued', 'in flight')]
+            return waiting[-1]['target'] if waiting else tuple(round(v) for v in self.cursor)
+        return None
+
+    def last_target(self, end):
+        """The last command before `end` that places the cursor, and where."""
+        for i in range(end-1, -1, -1):
+            if self.history[i]['target'] and self.history[i]['status'] in ALIVE:
+                return i, self.history[i]['target']
+        return -1, None
+
+    def check(self, reply, act, target, prior):
+        op = act['action']
+        pending = [r for r in self.history[reply.boundary:prior] if r['status'] != 'superseded']
+        if op == 'done':
+            if self.last_major > reply.frame.n:
+                raise Stale('visual change after decision frame')
+            if pending:
+                raise Refused('completion needs newer evidence')
+        elif op == 'move':
+            i, where = self.last_target(len(self.history))
+            if reply.boundary <= i < prior and where == target:
+                raise Duplicate('same input outstanding at capture')
+        elif op == 'drag':
+            for i in range(reply.boundary, prior):
+                row = self.history[i]
+                if (row['action'] == 'drag' and row['value'] == act['button'] and row['status'] in ALIVE
+                        and self.last_target(i)[1] == self.last_target(len(self.history))[1]):
+                    raise Duplicate('same input outstanding at capture')
+        elif op == 'click':
+            if any(r['action'] == 'click' and r['target'] == target for r in pending):
+                raise Duplicate('same input outstanding at capture')
+            held = bool(self.held_buttons)
+            for row in self.history[self.finished:]:
+                if row['status'] != 'superseded' and row['action'] in ('drag', 'release'):
+                    held = row['action'] == 'drag'
+            if held:
+                raise Refused('Button held. To end the drag, send release before moving to a new target or clicking.')
+        elif op in ('key', 'text', 'scroll'):
+            if any(r['action'] == op and r['value'] == act['value'] and r['status'] in ALIVE for r in pending):
+                raise Duplicate('same input outstanding at capture')
+
+    def enqueue(self, reply, act, target):
+        row = dict(step=len(self.history)+1, action=act['action'], value=act.get('value', act.get('button')), target=target,
+                   status='queued', reply=reply.n, frame=reply.frame.n,
+                   follows=reply.count > 1,   # depends on the command before it in the same reply
+                   needs_previous=False)      # replaces a move that has to have worked
+        self.history.append(row)
+        if reply.count == 1:
+            self.samples.append((row, reply.frame.at))
+        self.queue.put_nowait(row)
+        self.log('ready', reply=reply.n, step=row['step'], action=row['action'], value=row['value'], target=target)
+        return row
+
+    def input_delay(self):
+        """Median time from a screen to the start of the first command decided from it, None below 3 samples."""
+        delays = [row['start_ms']-self.ms(at) for row, at in self.samples if 'start_ms' in row][-5:]
+        return round(median(delays)) if len(delays) >= 3 else None
+
+    # Carrying out
+
+    async def execute(self):
+        while True:
+            row = await self.queue.get()
+            previous = self.history[row['step']-2]['status'] if row['step'] > 1 else 'ACK'
+            if previous != 'ACK' and (row['needs_previous'] or row['follows'] and row['action'] != 'release'):
+                row['status'] = 'superseded'
+            if row['status'] != 'superseded':
+                row.update(status='in flight', start_ms=self.ms())
+                try:
+                    await self.send(row)
+                    row['status'] = 'ACK'
+                except Exception as error:
+                    row['status'] = 'unconfirmed '+(str(error).splitlines() or [''])[0][:90]
+            row['end_ms'] = self.ms()
+            self.finished = row['step']
+            self.ended.set()
+            self.ended = asyncio.Event()
+            self.log('receipt', step=row['step'], status=row['status'], start_ms=row.get('start_ms'))
+            self.queue.task_done()
+
+    def point(self, kind):
+        self.track.append(dict(kind=kind, x=round(self.cursor[0]), y=round(self.cursor[1]), t=self.ms()))
+
+    async def send(self, row):
+        op, value, mouse, keyboard = row['action'], row['value'], self.page.mouse, self.page.keyboard
+        if op == 'move':
+            await self.move(row['target'])
+        elif op == 'click':
+            if self.held_buttons:
+                raise ValueError('button already held')
+            if row['target'] != tuple(round(v) for v in self.cursor):
+                raise ValueError('pointer changed before click')
+            try:
+                await self.press('left')
+            finally:
+                await self.lift('left')
+        elif op == 'drag':
+            if value not in self.held_buttons:
+                await self.press(value)
+        elif op == 'release':
+            await self.release()
+        elif op == 'hold':
+            if value not in self.held_keys:
+                await keyboard.down(value)
+                self.held_keys.append(value)
+        elif op == 'key':
+            key = playwright_key(value)
+            if any(k in self.held_keys for k in key.split('+')):
+                raise ValueError('release overlapping held key before press')
+            await keyboard.press(key)
+        elif op == 'text':
+            if await self.text_field_focused() is False:
+                row['text_field_focused'] = False  # told to the model, still typed
+            # Real key presses, for pages that listen for keys. With a key held they would be shortcuts.
+            await (keyboard.insert_text if self.held_keys else keyboard.type)(value)
+        elif op == 'scroll':
+            await mouse.wheel(0, value)
+        elif op == 'sleep':
+            await asyncio.sleep(value/1000)
+        elif op == 'wait':
+            await asyncio.sleep(max(0, self.started+value/1000-time.monotonic()))
+
+    async def move(self, target):
+        # Without a button down only the destination matters. A drag passes through the points between.
+        steps = max(1, math.ceil(math.dist(self.cursor, target)/STEP)) if self.held_buttons else 1
+        for left in range(steps, 0, -1):
+            position = tuple(a+(b-a)/left for a, b in zip(self.cursor, target))
+            await self.page.mouse.move(*position)
+            self.cursor = position
+            self.point('mousemove')
+            if left > 1:
+                await asyncio.sleep(STEP_S)
+
+    async def press(self, button):
+        await self.page.mouse.down(button=button)
+        self.held_buttons.add(button)
+        self.point('mousedown')
+
+    async def lift(self, button):
+        await self.page.mouse.up(button=button)
+        self.held_buttons.discard(button)
+        self.point('mouseup')
+
+    async def release(self):
+        """Let go of everything this session holds, even if one of them fails."""
+        errors = []
+        for button in sorted(self.held_buttons):
+            try:
+                await self.lift(button)
+            except Exception as error:
+                errors.append(error)
+        for key in reversed(self.held_keys[:]):
+            try:
+                await self.page.keyboard.up(key)
+                self.held_keys.remove(key)
+            except Exception as error:
+                errors.append(error)
+        if errors:
+            raise errors[0]
+
+    async def text_field_focused(self):
+        """True or False, or None when it cannot be told."""
+        try:
+            return await self.page.evaluate(TEXT_FIELD)
+        except PlaywrightError:
+            return None
+
+    async def download(self, item):
+        suffix = re.sub(r'[^.\w]', '', Path(item.suggested_filename).suffix)[:10]
+        name = f'download-{len(self.saved)+1}{suffix}'
+        await item.save_as(self.out/name)
+        self.saved.append(name)
+        self.log('saved', file=name)

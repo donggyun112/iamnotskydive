@@ -1,8 +1,5 @@
-pydantic>=2,<3
 numpy
 playwright
-httpx
 opencv-python-headless
 Pillow
-imageio-ffmpeg
 websockets>=13,<17

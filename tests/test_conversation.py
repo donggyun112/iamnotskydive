@@ -1,0 +1,158 @@
+import json
+import unittest
+from unittest import mock
+
+from engine import terra
+from engine.conversation import SYSTEM, Conversation, tokens
+from engine.notes import look_up
+from tests.fakes import frame, reply, session
+
+
+class Requests(unittest.TestCase):
+    def setUp(self):
+        self.s = session()
+        self.addCleanup(lambda: self.s.trace.close())
+        self.chat = Conversation(self.s.out, self.s.goal)
+
+    def ask(self, n, text='', limit=20_000, answer=None):
+        r = reply(self.s, n, frame(self.s, n))
+        messages = self.chat.ask(self.s, r, answer, limit)
+        r.text = text
+        self.chat.answered(r)
+        return messages
+
+    def test_only_the_first_request_asks_for_a_plan(self):
+        self.assertIn('first screen of the task', self.ask(1)[-1]['content'][-1]['text'])
+        self.assertNotIn('first screen of the task', self.ask(2)[-1]['content'][-1]['text'])
+
+    def test_grows_only_at_the_end_until_it_is_full(self):
+        before = self.ask(1, 'click\n')
+        shrunk = 0
+        for n in range(2, 60):
+            now = self.ask(n, 'click\n')
+            self.assertLessEqual(sum(map(tokens, now)), 20_000)
+            if now[:len(before)] != before:
+                shrunk += 1
+                self.assertLess(sum(map(tokens, now)), 12_000)
+            before = now
+        self.assertIn(shrunk, range(2, 8))
+
+    def test_the_newest_two_screens_and_the_plan_stay(self):
+        self.ask(1, 'click\nplan roof, then door\n')
+        for n in range(2, 9):
+            messages = self.ask(n, 'click\n', limit=4_000)
+        self.assertEqual(messages[1]['content'], 'click\nplan roof, then door\n')
+        self.assertEqual(sum(p['type'] == 'input_image' for m in messages[2:] if m['role'] == 'user' for p in m['content']), 2)
+
+    def test_a_line_keeps_the_place_of_an_old_screen(self):
+        for n in range(1, 30):
+            messages = self.ask(n, 'click\n')
+        lines = [json.loads(m['content'][0]['text']) for m in messages if m['role'] == 'user' and len(m['content']) == 1]
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertEqual(line['screen'], f"no longer shown, history item {line['observation_turn']} shows it again")
+
+    def test_everything_is_on_disk(self):
+        self.ask(1, 'click\n')
+        saved = [json.loads(line) for line in (self.s.out/'conversation.jsonl').open()]
+        self.assertEqual((saved[0]['goal'], saved[1]['reply']), (self.s.goal, 'click\n'))
+
+    def test_results_of_commands(self):
+        r = reply(self.s, 1, frame(self.s, 1))
+        for command, status in (('click', 'ACK'), ('drag', 'unconfirmed no'), ('release', 'superseded'), ('key Tab', 'queued')):
+            row = self.s.enqueue(r, dict(action=command.split()[0]), None)
+            row.update(command=command, status=status, **(dict(start_ms=5) if status[0] in 'Au' else {}))
+        self.s.finished = 3
+        told = json.loads(self.ask(2)[-1]['content'][0]['text'])
+        self.assertEqual(told['confirmed_commands'], [dict(start_ms=5, command='click')])
+        self.assertEqual(told['command_results'], [dict(command='drag', status='unconfirmed no', start_ms=5),
+                                                   dict(command='release', status='superseded')])
+        self.assertEqual((told['pending_at_capture'], told['pending_now']), (1, 1))
+
+    def test_history_and_notes(self):
+        for n in range(1, 11):
+            self.ask(n, f'move{n},1\n')
+
+        def look(action, verb, text='', **more):
+            return look_up(self.s.out, self.chat.turns, self.s.goal, dict(action=action, verb=verb, text=text, **more))
+        self.assertEqual([i['id'] for i in look('history', 'items')['items']], list(range(10, 2, -1)))
+        self.assertEqual([i['id'] for i in look('history', 'search', 'MOVE7')['items']], [7])
+        self.assertEqual(look('history', 'item', '3')['image']['type'], 'input_image')
+        self.assertEqual(look('history', 'item', '99'), dict(items=[]))
+        look('memo', 'write', 'red', name='roof')
+        look('memo', 'append', 'blue', name='roof')
+        self.assertEqual(look('memo', 'read', name='roof')['body'], 'red\nblue')
+        self.assertEqual(look('memo', 'search', 'BLUE'), dict(names=['roof']))
+        self.assertIn('error', look('memo', 'write', 'x'*5000, name='roof'))
+
+
+class Service(unittest.IsolatedAsyncioTestCase):
+    def test_only_the_first_request_thinks(self):
+        first, later = terra.payload([SYSTEM], True), terra.payload([SYSTEM], False)
+        self.assertEqual((first['reasoning'], 'temperature' in first), (dict(effort='high'), False))
+        self.assertEqual((later['reasoning'], later['temperature']), (dict(effort='none'), .3))
+        self.assertFalse(later['store'])
+        login = terra.codex_payload(later)
+        self.assertEqual((login['instructions'], login['input'], 'temperature' in login), (SYSTEM['content'], [], False))
+
+    def test_an_openrouter_key_is_never_sent_to_openai(self):
+        with mock.patch.dict('os.environ', dict(OPENAI_API_KEY='sk-or-x'), clear=True), self.assertRaises(RuntimeError):
+            terra.api_key()
+
+    async def test_lanes(self):
+        import asyncio
+
+        class Lane:
+            def __init__(self):
+                self.events, self.sent = asyncio.Queue(), []
+
+            async def send(self, data):
+                self.sent.append(json.loads(data))
+
+            async def close(self):
+                self.events.put_nowait(None)
+
+            async def __aiter__(self):
+                while (event := await self.events.get()) is not None:
+                    yield json.dumps(event)
+        lanes = [Lane() for _ in range(terra.LANES)]
+
+        async def opened():
+            return lanes
+        t = terra.Terra()
+        with mock.patch.object(terra, 'api_lanes', opened), mock.patch.dict('os.environ', clear=True):
+            await t.open(lambda *a, **k: None)
+
+        def says(lane, text):
+            lane.events.put_nowait(dict(type='response.output_text.delta', delta=text))
+            lane.events.put_nowait(dict(type='response.completed', response=dict(usage=dict(input_tokens=5))))
+
+        async def read(n):
+            return ''.join([x async for x in t.reply([SYSTEM], n)])
+        one, two = asyncio.create_task(read(1)), asyncio.create_task(read(2))
+        await asyncio.sleep(.01)
+        says(lanes[1], 'b')
+        says(lanes[0], 'a')
+        self.assertEqual(await asyncio.gather(one, two), ['a', 'b'])  # each on a lane of its own
+        self.assertEqual(t.idle[-1], 0)  # the one that finished last is used next
+
+        three = t.reply([SYSTEM], 3)
+        reading = asyncio.create_task(anext(three))
+        await asyncio.sleep(.01)
+        lanes[0].events.put_nowait(dict(type='response.output_text.delta', delta='x'))
+        await reading
+        await three.aclose()  # a refused command stops the reading early
+        says(lanes[0], 'rest')
+        await asyncio.sleep(.01)
+        self.assertEqual(len(t.idle), terra.LANES)
+
+        four = asyncio.create_task(read(4))
+        await asyncio.sleep(.01)
+        lanes[0].events.put_nowait(dict(type='response.failed', response=dict(error=dict(code='x'))))
+        with self.assertRaises(RuntimeError):
+            await four
+        await t.close()
+
+
+if __name__ == '__main__':
+    unittest.main()

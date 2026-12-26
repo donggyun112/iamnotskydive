@@ -1,0 +1,216 @@
+"""When to ask, and what happens with a reply while it is still arriving."""
+import asyncio
+import time
+from contextlib import aclosing
+from dataclasses import dataclass, field
+
+from .commands import Lines
+from .notes import look_up
+from .pace import LANES, Pace
+from .screen import Frame
+from .session import Duplicate, Refused, Stale
+
+REPEATS = 4  # the same line this many times in a row ends a reply
+
+
+@dataclass
+class Reply:
+    n: int
+    frame: Frame
+    boundary: int         # inputs that had ended before its screen was captured
+    prior: int            # inputs admitted before it was asked for
+    closer: bool          # its screen answers an inspect
+    unseen: bool          # it may repeat an input whose result its screen does not show
+    count: int = 0        # inputs admitted from it
+    last: str = None      # what the newest of them was
+    ahead: bool = False   # it moved before those results were seen
+    acted: bool = False   # it had a command, a note or an end
+    planned: bool = False
+    text: str = ''
+    request: list = field(default_factory=list)
+    format_error: str = None
+
+
+class Requests:
+    def __init__(self, session, conversation, terra):
+        self.s, self.conversation, self.terra = session, conversation, terra
+        self.pace = Pace()
+        self.newest = 0       # newest reply that has ended
+        self.answer = None    # to a memo or history line, for the next request
+        self.stalled = False  # the last reply never came
+
+    async def run(self):
+        """Ask again and again until the task has ended. Never waits for a command to be carried out."""
+        s, pace = self.s, self.pace
+        active = set()
+        measuring = newest = None
+        sent = asked_at = measured = came = last = 0
+        try:
+            while True:
+                if measuring and measuring.done():
+                    measuring.result()
+                    measuring = None
+                for task in [t for t in active if t.done()]:
+                    active.remove(task)
+                    task.result()
+                if s.stop:
+                    return s.stop
+                pace.update(s)
+                if s.frames and s.frames[-1] is not newest:
+                    newest, came = s.frames[-1], time.monotonic()
+                if s.detail:
+                    if active:
+                        await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
+                        continue
+                    s.detail_next = True
+                    await s.fresh(time.monotonic())
+                # On its own clock, so that fewer requests do not mean fewer samples.
+                if pace.tracking and measuring is None and time.monotonic() >= measured+.25:
+                    measured = time.monotonic()
+                    measuring = asyncio.create_task(asyncio.to_thread(pace.measure, list(s.frames)[-12:]))
+                gap = pace.interval()
+                # The model chose this pause itself.
+                paused = any(r['action'] == 'wait' for r in s.history[s.finished:])
+                free = len(active) < (LANES if pace.tracking else 1) and (not pace.tracking or time.monotonic() >= sent+gap)
+                frame = None
+                if free and not paused and (s.detail or not pace.resting(asked_at)):
+                    frame = self.next_frame(last)
+                # The next screen is closer than this one is old. Sending this one only adds delay.
+                if pace.tracking and frame and not s.detail and time.monotonic() > came+.02:
+                    frame = None
+                if frame is None:
+                    screen = asyncio.ensure_future(s.changed.wait())
+                    try:
+                        await asyncio.wait({screen, *active}, timeout=.05, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        screen.cancel()
+                    continue
+                last, asked_at, sent = frame.n, frame.at, time.monotonic()
+                pace.observing_since = None
+                s.log('request', reply=s.asked+1, frame=frame.n, under_way=len(active), pace='track' if pace.tracking else 'work',
+                      interval_ms=round(1000*gap) if pace.tracking else None)
+                active.add(asyncio.create_task(self.one(*self.ask(frame))))
+        finally:
+            if measuring:
+                active.add(measuring)
+            for task in active:
+                task.cancel()
+            await asyncio.gather(*active, return_exceptions=True)
+
+    def next_frame(self, last):
+        """The newest screen, unless it was captured before an input ended whose effect it should show."""
+        s = self.s
+        frame = s.frames[-1] if s.frames else None
+        if frame and frame.n > last and (frame.finished >= s.finished or s.only_moves(s.history[frame.finished:])):
+            return frame
+        return None
+
+    def ask(self, frame):
+        s = self.s
+        s.asked += 1
+        reply = Reply(n=s.asked, frame=frame, boundary=frame.finished, prior=len(s.history), closer=s.detail,
+                      unseen=self.pace.tracking and frame.finished < len(s.history))
+        s.detail = False
+        answer, self.answer = self.answer, None
+        self.pace.delay_ms = s.input_delay()
+        return reply, self.conversation.ask(s, reply, answer, self.pace.input_limit()), answer
+
+    async def one(self, reply, messages, answer):
+        s = self.s
+        try:
+            async with aclosing(self.terra.reply(messages, reply.n)) as arriving:
+                await self.read(reply, arriving)
+            self.stalled = False
+        except TimeoutError:
+            # Other requests go on. A second stall in a row means the service is not answering.
+            if self.stalled or answer or reply.closer:
+                raise
+            self.stalled = True
+            s.log('reply_lost', reply=reply.n)
+            return
+        finally:
+            if s.owner == reply.n:
+                s.owner = None
+        if reply.n > self.newest:
+            self.newest = reply.n
+            s.format_error, s.only_planned = reply.format_error, reply.planned
+            self.pace.replied(reply.acted)
+        self.conversation.answered(reply)
+        s.log('reply', reply=reply.n, commands=reply.count, error=reply.format_error)
+
+    async def read(self, reply, arriving):
+        """Hand each command over as soon as its line is complete. A refused command ends the reply:
+        the ones after it were meant for a screen that will not come."""
+        s = self.s
+        lines = Lines(reply.frame.view)
+        previous, repeats = None, 0
+        try:
+            async for act in self.commands(reply, lines, arriving):
+                repeats = repeats+1 if act == previous else 1
+                previous = act
+                if repeats >= REPEATS:
+                    s.refuse(reply, act, 'skipped', 'stream repetition')
+                    reply.format_error = 'Repeated identical command. Reassess current pixels and execution history.'
+                    return
+                try:
+                    if reply.unseen and act['action'] != 'release':
+                        await self.look_first(reply, act)
+                    await s.room(reply, act)
+                    s.admit(reply, act)['command'] = lines.line
+                except Duplicate:
+                    continue  # already on its way
+                except Stale as error:
+                    s.refuse(reply, act, 'skipped', str(error), stale=True)
+                    raise
+                reply.last = act['action']
+                reply.acted = True
+            reply.planned = lines.plan and not reply.acted and not lines.last
+            if lines.last:
+                self.end(reply, lines.last)
+        except Refused as error:
+            s.log('reply_ended', reply=reply.n, reason=str(error))
+        except ValueError as error:
+            reply.format_error = str(error)[:240]
+
+    async def commands(self, reply, lines, arriving):
+        async for text in arriving:
+            if not reply.text:
+                self.s.log('first_text', reply=reply.n)
+            reply.text += text
+            for act in lines.feed(text):
+                yield act
+        for act in lines.feed('\n'):  # the last line may come without one
+            yield act
+
+    async def look_first(self, reply, act):
+        """Overlapping replies repeat a click before its result shows. So anything but a move waits for a screen
+        with every result, and stands only if the inputs worked and nothing else changed. Moves only replace each other."""
+        s = self.s
+        if reply.ahead:
+            raise Refused('observe again after overlapping movement')
+        if reply.last in (None, 'release'):
+            if act['action'] == 'move':
+                reply.ahead = True
+            else:
+                while not (s.frames[-1].n > reply.frame.n and (s.frames[-1].finished >= len(s.history)
+                                                                or s.only_moves(s.history[s.frames[-1].finished:]))):
+                    await s.changed.wait()
+                if any(r['status'] != 'ACK' for r in s.history[reply.boundary:reply.prior]):
+                    raise Refused('previous input failed or the screen changed during inference')
+                if s.last_major > reply.frame.n:
+                    raise Stale('previous input failed or the screen changed during inference')
+        if act['action'] not in ('move', 'click', 'drag', 'inspect'):
+            raise Refused('wait for observed input results before non-pointer actions')
+
+    def end(self, reply, act):
+        """done, memo and history only count once the reply is complete."""
+        s = self.s
+        if act['action'] == 'done':
+            if reply.unseen:
+                raise Refused('completion needs a post-input observation')
+            s.admit(reply, act)
+        else:
+            if s.stop or reply.n < max(s.newest, self.newest) or self.answer is not None:
+                raise Refused('newer turn already accepted')
+            self.answer = look_up(s.out, self.conversation.turns, s.goal, act)
+        reply.acted = True
