@@ -1,5 +1,7 @@
 # I Am Not Skydive — Real-time Computer Use Agent
 
+I Am Not Skydive (`iamnotskydive`) is an experimental real-time computer-use agent that explores Skydive-like behavior with off-the-shelf vision-language models. Screen observation, model inference, and GUI execution run independently; newer observations can guide subsequent actions while earlier actions are in progress. The runtime adapts inference concurrency to screen activity and prioritizes movement commands based on newer observations. It is a behavioral reproduction experiment, not an official Skydive implementation or a claim about its internal architecture.
+
 launch.py의 Terra 기본 실행은 멈춘 화면에서는 한 번에 하나씩, 움직이는 화면에서는 최소 250ms 간격으로 겹쳐서 요청하며 앞선 응답이나 이동을 기다리지 않는다. 1201 엔진과 기존 Qwen 실행 경로도 보존한다. macOS, Python 3.12, Google Chrome 또는 Aside 환경을 기준으로 한다. Terra 기본 실행은 OpenAI, 나머지는 OpenRouter의 유료 API를 사용한다. OpenRouter로 Terra를 쓰려면 `TERRA_WS=0`을 지정한다.
 
 ## 실행
