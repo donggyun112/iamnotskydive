@@ -51,6 +51,19 @@ class Reading(unittest.TestCase):
             path.write_text('no block')
             with patch.dict(os.environ,SKYDIVE_PROMPT=str(path)),self.assertRaises(ValueError):sp.system()
 
+class Keys(unittest.TestCase):
+    def test_more_keys_only_with_the_skydive_prompt_and_never_the_clipboard(self):
+        from mouse import key_name,hold_name,check_clipboard
+        for name in (key_name,hold_name):
+            with patch.dict(os.environ,SKYDIVE_PROMPT=''):
+                for value in ('v','F5','Delete'):
+                    with self.assertRaises(ValueError):name(value)
+            with patch.dict(os.environ,SKYDIVE_PROMPT='/p.md'):self.assertEqual(name('v'),'v')
+        for key in 'cvxV':
+            for held in ('Meta','Control'):
+                with self.assertRaises(ValueError):check_clipboard(key,{held:None})
+        check_clipboard('v',{});check_clipboard('z',{'Meta':None})
+
 class Desk(unittest.TestCase):
     def setUp(self):self.desk=sp.Desk('draw')
     def do(self,line,turns=()):

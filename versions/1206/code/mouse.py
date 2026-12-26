@@ -1,5 +1,6 @@
 import asyncio
 import math
+import os
 import time
 
 KEYS=('Enter','Tab','Escape','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Space','Backspace','Home','End',
@@ -10,11 +11,16 @@ BUTTONS=('left','right','middle')
 MORE_KEYS=MODIFIERS+('Delete','PageUp','PageDown')+tuple(f'F{n}' for n in range(1,13))  # only offered by SKYDIVE_PROMPT
 HOLDS=MODIFIERS+tuple(k for k in KEYS if '+' not in k)
 
-def character(value):
-    return isinstance(value,str) and len(value)==1 and '!'<=value<='~'
+def extra(value):
+    """Single characters and MORE_KEYS, accepted only when the Skydive prompt offers them."""
+    return bool(os.getenv('SKYDIVE_PROMPT')) and isinstance(value,str) and (value in MORE_KEYS or len(value)==1 and '!'<=value<='~')
+
+def check_clipboard(key,held):
+    """The clipboard is the user's own, and every screen goes to the model."""
+    if key.lower() in ('c','v','x') and any(k in held for k in ('Control','Meta')):raise ValueError('clipboard keys are not available')
 
 def hold_name(value):
-    if character(value) or value in MORE_KEYS:return value
+    if extra(value):return value
     for name in HOLDS:
         if isinstance(value,str) and name.lower()==value.lower():return name
     raise ValueError('unsupported hold')
@@ -70,7 +76,7 @@ async def release_holds(s):
         if errors:raise errors[0]
 
 def key_name(value):
-    if character(value) or value in MORE_KEYS:return value
+    if extra(value):return value
     key=KEY_NAMES.get(str(value).lower())
     if key is None:raise ValueError('unsupported key')
     return key.replace('ctrl+','ControlOrMeta+').replace('shift+','Shift+')  # a Mac selects and undoes with Command
@@ -221,6 +227,7 @@ async def send(s,act,record,ready):
                 trace('mouseup')
     elif op=='hold':
         key=hold_name(act['value'])
+        check_clipboard(key,s.held_keys)
         if key not in s.held_keys:
             await page.keyboard.down(key)
             s.held_keys[key]=None
@@ -262,5 +269,6 @@ async def send(s,act,record,ready):
         key=input_value(act)
         if any(k in getattr(s,'held_keys',{}) for k in key.split('+')):
             raise ValueError('release overlapping held key before press')
+        check_clipboard(key,getattr(s,'held_keys',{}))
         await page.keyboard.press(key)
     else:raise ValueError('unsupported input')
