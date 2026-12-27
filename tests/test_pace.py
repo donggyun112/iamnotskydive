@@ -81,7 +81,7 @@ class Interval(unittest.TestCase):
 
     def test_closer_requests_are_smaller(self):
         pace = self.at(*[2]*16)
-        self.assertEqual(pace.input_limit(), 4166)
+        self.assertEqual(pace.input_limit(), 15_000)
         pace.tracking = False
         self.assertEqual(pace.input_limit(), MOST)
 

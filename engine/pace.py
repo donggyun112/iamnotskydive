@@ -14,7 +14,7 @@ from .screen import speeds
 
 SHORTEST = .25          # seconds between two requests, at the least
 LANES = 4               # requests that may be under way at the same time
-PER_MINUTE = 1_000_000  # input tokens a minute. The service allows 4,000,000, but every earlier screen makes a reply about 60 ms later
+PER_MINUTE = 3_600_000  # input tokens a minute. The service allows 4,000,000. Cached screens hardly delay a reply: 22 ms in 60 pairs
 MOST = 60_000           # input tokens of one request, however long the task. Half of it lost what showed 10 s before
 SETTLE = .2             # seconds a finished input may still be changing the screen
 MOVING = .5             # this much uninterrupted change starts tracking
