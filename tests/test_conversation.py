@@ -101,6 +101,14 @@ class Requests(unittest.TestCase):
         self.assertEqual(self.screens(messages), [1, 3, 5, 6, 7])
         self.assertEqual([len(m['content']) for m in messages if m['role'] == 'user'], [2, 1, 2, 2, 3, 3])
 
+    def test_what_came_back_is_not_a_repeat(self):
+        """Turns 1 to 3 show the same picture. Between 1 and 2 it was gone for a moment."""
+        self.ask(1, 'click\n')
+        self.s.last_major = 2
+        self.ask(2, 'click\n')
+        self.ask(3, 'click\n')
+        self.assertEqual(self.chat.same, {2})
+
     def test_its_own_replies_stay_when_there_is_only_room_for_two_screens(self):
         for n in range(1, 41):
             messages = self.ask(n, 'press r\n' if n == 1 else f'move{n},1\n', limit=100)

@@ -206,8 +206,9 @@ class Conversation:
         self.unseen = []   # replies that ended since the last request
         self.turns = []    # every exchange in full, for history
         self.empty = set()  # requests answered with nothing
-        self.same = set()   # requests whose screen the next one showed again
+        self.same = set()   # requests whose screen the next one showed again, with no change of the scene between them
         self.latest = None  # the newest screen sent
+        self.shown = 0      # the number of its capture
         self.summary = None  # of the turns up to `through`, see summary.py
         self.through = 0
         self.untold = False  # no request has that summary yet
@@ -241,9 +242,10 @@ class Conversation:
         if reply.n == 1:
             content.append(text(PLAN_FIRST))
         reply.request = content
-        if self.latest and difference(self.latest, jpg) < MAJOR:
+        # What went away and came back looks the same, but it happened twice.
+        if self.latest and s.last_major <= self.shown and difference(self.latest, jpg) < MAJOR:
             self.same.add(reply.n-1)
-        self.latest = jpg
+        self.latest, self.shown = jpg, reply.frame.n
         self.events = fit([*self.events, dict(role='user', content=content)], limit, self.same, self.empty)
         return [SYSTEM, *self.events]
 
