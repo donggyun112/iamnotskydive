@@ -34,10 +34,11 @@
     </g>
     <path d="M200 108H920 M200 192H920" stroke="#bfc0c0" stroke-width="2"/>
     <path d="M304 120V164 M368 120V164 M428 120V164 M488 120V164 M548 120V164 M608 120V164 M668 120V164 M728 120V164 M788 120V164" stroke="#4f5d75" stroke-dasharray="3 4" stroke-width="1.5" stroke-opacity=".65"/>
+    <text x="368" y="86" text-anchor="middle" font-size="16" font-weight="600" fill="#bf4520">Frame 153</text>
     <g fill="#2d3142">
       <circle cx="224" cy="108" r="7" data-ms="21"/>
       <circle cx="304" cy="108" r="7" data-ms="88"/>
-      <circle cx="368" cy="108" r="7" data-ms="140"/>
+      <circle cx="368" cy="108" r="9" fill="#bf4520" data-ms="140"/>
       <circle cx="428" cy="108" r="7" data-ms="190"/>
       <circle cx="488" cy="108" r="7" data-ms="241"/>
       <circle cx="548" cy="108" r="7" data-ms="291"/>

@@ -18,13 +18,22 @@ Every app uses the same [engine](engine/) and [system prompt](engine/prompt.txt)
 
 ## Observation and execution
 
-The [engine](engine/session.py) captures screenshots continuously. A separate task executes mouse and keyboard commands in order, one line at a time as the model streams them.
+The [engine](engine/__init__.py) keeps taking screenshots while the mouse moves. The [request loop](engine/requests.py) sends selected frames to the model and queues each command as it arrives. The [executor](engine/session.py) runs those commands in order.
 
-![A 600 ms timeline from a drawing session. Five frames became available during the first mouse drag and four during the second.](docs/observation-execution.svg)
+![The model issues two drags after seeing frame 122. The engine sends frame 153 during the first drag and frame 185 after both drags finish.](docs/control-loop.svg)
 
-Each dot marks a frame that became available during a drawing session. The [scheduler](engine/pace.py) decides when to send the latest frame to the model.
+The model requested both drags in one response to frame 122. When the engine sent **frame 153** to the model, the first drag was still in progress and the second was already in the queue.
 
-In Breakout, the ball keeps moving while the model thinks. The engine can send a fresh screenshot every 250 ms, with up to four requests in flight. It also reports the median delay from screen capture to the first input over recent turns. That helps the model predict where the ball will be when the paddle moves.
+<details>
+<summary>See the measured timing for both drags</summary>
+
+Each dot marks the moment a screenshot became available. In this 600 ms excerpt, the first drag ran from 79 to 301 ms. Frame 153 was ready at 140 ms and the engine sent it at 145 ms.
+
+![Five frames became available during the first drag and four during the second. Frame 153 was ready at 140 ms.](docs/observation-execution.svg)
+
+</details>
+
+In Breakout, the ball keeps moving while the model thinks. The [scheduler](engine/pace.py) can send a fresh screenshot every 250 ms, with up to four requests in flight. The engine also reports the median delay from screen capture to the first input over recent turns. That helps the model predict where the ball will be when the paddle moves.
 
 In Sudoku, the board stays still between moves, so the engine sends one request at a time. It keeps the last 30 seconds of [screen history](engine/conversation.py) in context when the token budget allows. The model can retrieve earlier screenshots on demand.
 
