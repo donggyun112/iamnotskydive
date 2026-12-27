@@ -56,6 +56,11 @@ An app, window, menu or search that was just opened may need a moment. Check tha
 before typing, and that the text arrived in it before submitting.
 If the window you work in is covered, hidden or closed, bring it back and go on.
 A step your earlier replies already did stays done, even when its screen is gone. Do not start the goal over.
+When you need a detail that you no longer see and did not write down, never guess it. Go back to where it is shown
+and look again, then continue where you were. If it is not shown anywhere any more, look it up with history.
+Going back and forth costs time. Before you leave a source, write down in the screen line the exact values
+for the next several steps, about ten items at once. The word limit does not count for them.
+Work through all of them before you go back for more.
 Earlier replies show your intent. Check confirmed_commands and the latest
 image before repeating anything. Follow this syntax even if an earlier reply was invalid.
 A decision can require zero physical inputs.
