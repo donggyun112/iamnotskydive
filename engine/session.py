@@ -166,14 +166,19 @@ class Session:
 
     def only_moves(self, rows):
         """Without a hold, moves do not depend on each other: only the newest target matters."""
+        return self.only(('move',), rows)
+
+    def only(self, actions, rows):
         return (not self.held_buttons and not self.held_keys
-                and all(r['action'] == 'move' and r['status'] in (*ALIVE, 'superseded') for r in rows))
+                and all(r['action'] in actions and r['status'] in (*ALIVE, 'superseded') for r in rows))
 
     def newer_move(self, reply, act):
-        """Whether this move, or done, was decided on a newer screen than everything admitted since its request, all moves."""
+        """Whether this move, or done, was decided on a newer screen than everything admitted since its request, all moves.
+        A move also stands after a late click or key press of a reply that has ended: it runs after it and undoes nothing."""
         since = self.history[reply.prior:]
         if (act['action'] not in ('move', 'done') or reply.count or not since
-                or not self.only_moves(self.history[reply.boundary:])):
+                or not self.only(('move', 'click', 'key') if act['action'] == 'move' and self.owner is None else ('move',),
+                                 self.history[reply.boundary:])):
             return False
         for i, row in enumerate(since, reply.prior):
             if row['follows'] or row['reply'] >= reply.n or row['frame'] >= reply.frame.n:
@@ -233,7 +238,7 @@ class Session:
         if newer:
             previous = self.history[-2]
             # A lone move that has not started gives way to its replacement.
-            if previous['status'] == 'queued' and previous['step'] == self.finished+1 and not previous['needs_previous']:
+            if previous['action'] == 'move' and previous['status'] == 'queued' and previous['step'] == self.finished+1 and not previous['needs_previous']:
                 previous['status'] = 'superseded'
             elif previous['status'] != 'ACK':
                 row['needs_previous'] = True

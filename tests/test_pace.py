@@ -40,6 +40,21 @@ class Tracking(unittest.TestCase):
         self.assertFalse(pace.resting(asked_at=pace.changed_at))
 
 
+class News(unittest.TestCase):
+    def test_a_scene_that_changed_by_itself_and_came_to_rest(self):
+        for major, later, own, last, news in ((2, .15, False, 1, True), (2, .05, False, 1, False), (0, .15, False, 1, False),
+                                              (2, .15, True, 1, False), (2, .15, False, 2, False)):
+            s = session()
+            self.addCleanup(s.trace.close)
+            if own:
+                s.history.append(dict(action='click', end_ms=s.ms(s.started+.95)))
+                s.finished = 1
+            for n, at in ((1, 0), (2, 1), (3, 1+later)):
+                frame(s, n, at=s.started+at)
+            s.last_major = major
+            self.assertEqual(Pace().news(s, last), news)
+
+
 class Interval(unittest.TestCase):
     def at(self, *speeds, delay=750, onsets=()):
         pace = Pace()

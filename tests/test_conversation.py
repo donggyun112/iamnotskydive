@@ -90,9 +90,10 @@ class Requests(unittest.TestCase):
         self.assertIn(cuts, range(1, 12))
 
     def test_a_cut_takes_the_repeats(self):
-        """Turn 2 shows the same as turn 3, turn 4 was answered with nothing. Before the cut both are left alone."""
-        for n, answer in enumerate(('click\n', 'click\n', 'click\n', '', 'click\n', 'click\n'), 1):
-            with mock.patch('engine.conversation.difference', return_value=0 if n == 3 else 10**6):
+        """Turn 2 shows the same as turn 3, and turn 4 as turn 5, answered with nothing. Turn 1 had no answer either, but
+        nothing else shows its screen. Before the cut all are left alone."""
+        for n, answer in enumerate(('', 'click\n', 'click\n', '', 'click\n', 'click\n'), 1):
+            with mock.patch('engine.conversation.difference', return_value=0 if n in (3, 5) else 10**6):
                 messages = self.ask(n, answer)
         self.assertEqual(self.screens(messages), [1, 2, 3, 4, 5, 6])
         with mock.patch('engine.conversation.difference', return_value=10**6):

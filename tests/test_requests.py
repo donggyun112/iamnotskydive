@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 import unittest
 
 from engine.requests import Reply
@@ -176,6 +177,26 @@ class Asking(unittest.IsolatedAsyncioTestCase):
         s, _ = await play(terra, seconds=1)
         self.assertEqual(len(terra.asked), 1)
         self.assertTrue(all(r['pace'] == 'work' for r in trace(s, 'request')))
+
+    async def test_what_shows_only_briefly_is_not_missed(self):
+        class Numbers(Page):
+            shown, started = 0, None
+
+            async def screenshot(self, **_):
+                await asyncio.sleep(.005)
+                self.started = self.started or time.monotonic()
+                self.shown = min(6, int((time.monotonic()-self.started)/.4))
+                return jpg(100+150*self.shown)
+
+        class Slow(Terra):
+            async def reply(self, messages, number):
+                seen.append(page.shown)
+                await asyncio.sleep(1)  # longer than two of them
+                yield ''
+        page, seen = Numbers(), []
+        s, _ = await play(Slow(), seconds=3, prepare=lambda s: setattr(s, 'page', page))
+        self.assertEqual(sorted(set(seen)), list(range(7)))
+        self.assertFalse(trace(s, 'pace'))
 
     async def test_a_moving_screen_overlaps_requests(self):
         def moving(s):

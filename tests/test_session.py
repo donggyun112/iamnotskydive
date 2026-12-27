@@ -129,7 +129,7 @@ class Admitting(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(s.admit(two, move(200))['needs_previous'])
 
     async def test_only_moves_take_over(self):
-        for first, second in ((CLICK, move(200)), (move(100), CLICK), (DRAG, move(200))):
+        for first, second in ((move(100), CLICK), (DRAG, move(200))):
             s = self.s = session()
             one, two = reply(s, 1, frame(s, 1)), reply(s, 2, frame(s, 2))
             s.admit(one, first)
@@ -173,6 +173,25 @@ class Admitting(unittest.IsolatedAsyncioTestCase):
         s.admit(r, RELEASE)
         s.admit(r, CLICK)
         self.assertFalse(s.repeated)
+
+    async def test_a_move_stands_after_a_late_press_decided_on_an_older_screen(self):
+        press = dict(action='key', value='Space')
+        for late, act, ended, stands in ((2, press, True, True), (2, dict(action='click'), True, True), (4, press, True, False),
+                                         (2, press, False, False), (2, dict(action='drag', button='left'), True, False)):
+            s = self.s = session()
+            replies = {n: reply(s, n, frame(s, n)) for n in (2, 3, 4)}
+            s.admit(replies[late], act)
+            if ended:
+                s.owner = None
+            try:
+                s.admit(replies[3], move(300))
+            except Refused:
+                pass
+            self.assertEqual([h['action'] for h in s.history], [act['action'], 'move'][:1+stands])
+            self.assertEqual(s.history[0]['status'], 'queued')  # the press is still carried out
+            if stands:
+                with self.assertRaises(Stale):
+                    s.admit(replies[3], CLICK)  # only the move
 
     async def test_done_stands_against_moves_decided_on_older_screens(self):
         done = dict(action='done', value='all there')

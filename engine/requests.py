@@ -77,7 +77,8 @@ class Requests:
                 # The model chose this pause itself.
                 paused = any(r['action'] == 'wait' for r in s.history[s.finished:])
                 said = len(s.said) > self.told  # goes out at once, whatever is under way
-                free = len(active) < (LANES if pace.tracking or said else 1) and (not pace.tracking or s.detail or time.monotonic() >= sent+gap)
+                news = pace.news(s, last)  # may be gone again before the reply under way has ended
+                free = len(active) < (LANES if pace.tracking or said or news else 1) and (not pace.tracking or s.detail or time.monotonic() >= sent+gap)
                 frame = None
                 if free and (said or not paused) and (s.detail or said or not pace.resting(asked_at)):
                     frame = self.next_frame(last)

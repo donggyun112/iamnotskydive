@@ -143,15 +143,14 @@ def place(message, why=None):
 
 def tidy(message, same, empty):
     """An older observation without what only the newest one needs: the sentences after its screen, the screen if the
-    next one shows the same, all of it if it was answered with nothing."""
+    next one shows the same, all of it if it was answered with nothing as well. An empty answer alone says nothing about
+    the screen: what it showed may be needed later."""
     if message['role'] != 'user' or not screens(message):
         return message
     parts = message['content']
     turn = json.loads(parts[0]['text'])['observation_turn']
-    if screens(message) == 1 and turn in empty:
-        return place(message) if has_summary(message) else None
     if screens(message) == 1 and turn in same:
-        return place(message, 'the same as the next one')
+        return None if turn in empty and not has_summary(message) else place(message, 'the same as the next one')
     return dict(role='user', content=parts[:max(k for k, p in enumerate(parts) if p['type'] == 'input_image')+1])
 
 

@@ -1,6 +1,7 @@
 """Pick the request pace from the screen.
 
 work: the screen is still. One request at a time. After a reply without a command, only once something changes.
+      When the scene changes by itself, its new state goes out at once, beside the replies under way.
 track: the screen keeps changing by itself. Overlapping requests.
        The faster things move, or the more often something new happens, the closer together they are.
 What one request may hold follows from the pace: the closer together requests are, the smaller they have to be.
@@ -19,6 +20,7 @@ SETTLE = .2             # seconds a finished input may still be changing the scr
 MOVING = .5             # this much uninterrupted change starts tracking
 STILL = 1               # this much stillness ends it
 STEP = .15              # ask again each time the fastest thing has crossed this much of the screen
+REST = .1               # seconds without a change of the scene until its new state is there to see
 RECHECK = 2             # look again after this even without a change
 MEMORY = 15             # seconds of motion that count
 
@@ -118,6 +120,13 @@ class Pace:
 
     def replied(self, acted):
         self.observing_since = None if acted else time.monotonic()
+
+    def news(self, s, last):
+        """The scene changed after screen `last`, not through our input, and has come to rest."""
+        if self.tracking or s.last_major <= last or s.finished < len(s.history):
+            return False
+        frame = next((f for f in s.frames if f.n == s.last_major), None)
+        return frame is not None and s.frames[-1].at-frame.at >= REST and not own_effect(s, frame)
 
     def resting(self, asked_at):
         """Still screen, nothing to do: skip requests that would show the same picture."""
