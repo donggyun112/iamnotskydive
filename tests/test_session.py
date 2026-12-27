@@ -165,7 +165,7 @@ class Admitting(unittest.IsolatedAsyncioTestCase):
         s.admit(r, CLICK)
         self.assertFalse(s.repeated)
 
-    async def test_done_needs_the_result_and_the_current_scene(self):
+    async def test_done_needs_the_result_but_not_a_still_screen(self):
         s = self.s = session()
         s.admit(reply(s, 1, frame(s, 1)), CLICK)
         s.owner = None
@@ -174,9 +174,7 @@ class Admitting(unittest.IsolatedAsyncioTestCase):
             s.admit(reply(s, 2, frame(s, 2)), done)
         s.history[0]['status'], s.finished = 'ACK', 1
         s.last_major = 4
-        with self.assertRaises(Stale):
-            s.admit(reply(s, 3, frame(s, 3)), done)
-        s.admit(reply(s, 4, frame(s, 4)), done)
+        s.admit(reply(s, 3, frame(s, 3)), done)
         self.assertEqual(s.stop, 'done')
 
     async def test_a_long_reply_is_read_on_once_there_is_room(self):

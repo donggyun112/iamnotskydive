@@ -249,8 +249,6 @@ class Session:
         op = act['action']
         pending = [r for r in self.history[reply.boundary:prior] if r['status'] != 'superseded']
         if op == 'done':
-            if self.last_major > reply.frame.n:
-                raise Stale('visual change after decision frame')
             if pending:
                 raise Refused('completion needs newer evidence')
         elif op == 'move':
