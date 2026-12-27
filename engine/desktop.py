@@ -480,7 +480,7 @@ class Desktop:
         else:
             self.modifiers |= BITS.get(key, 0)
             if key not in BITS:
-                self.key(key, True)
+                await self.key(key, True)
 
     async def up(self, key=None, button=None):
         if button:
@@ -489,7 +489,7 @@ class Desktop:
         else:
             self.modifiers &= ~BITS.get(key, 0)
             if key not in BITS:
-                self.key(key, False)
+                await self.key(key, False)
 
     def search(self):
         """Command+Space is macOS's own, no window takes it. What is typed next goes to Spotlight."""
@@ -500,32 +500,33 @@ class Desktop:
             Quartz.CGEventSetFlags(event, flags)
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
             time.sleep(.02)
-        end = time.monotonic()+1
-        while not (window := spotlight()) and time.monotonic() < end:
-            time.sleep(.02)
-        self.typing = window
+        self.typing = None
 
-    def keys(self):
+    async def keys(self):
         if self.typing and not visible(lambda w: w['kCGWindowNumber'] == self.typing[1]):
             self.typing = None  # closed, and the keys must not reach another window
+        end = time.monotonic()+1
+        while not self.typing and not (window := spotlight()) and time.monotonic() < end:
+            await asyncio.sleep(.02)  # it takes a moment to open, from the keyboard, the menu bar or the Dock
+        self.typing = self.typing or window
         if not self.typing:
             raise Error('click a window before typing')
         return self.session(self.typing)
 
-    def key(self, name, down, modifiers=0):
+    async def key(self, name, down, modifiers=0):
         self.acted = time.monotonic()
-        self.did(self.cua.cua_key(self.keys(), NAMES.get(name, name).lower().encode(), down, self.modifiers | modifiers))
+        self.did(self.cua.cua_key(await self.keys(), NAMES.get(name, name).lower().encode(), down, self.modifiers | modifiers))
 
     async def press(self, key):
         *modifiers, key = key.split('+')
         modifiers = sum(BITS[m] for m in modifiers)
         if key == 'Space' and self.modifiers | modifiers == BITS['Meta']:
             return await asyncio.to_thread(self.search)
-        self.key(key, True, modifiers)
-        self.key(key, False, modifiers)
+        await self.key(key, True, modifiers)
+        await self.key(key, False, modifiers)
 
     async def type(self, text):
-        session, start = self.keys(), time.monotonic()
+        session, start = await self.keys(), time.monotonic()
         for i, letter in enumerate(text, 1):  # one key each, an app without a text field reads only the first of several
             self.did(self.cua.cua_text(session, letter.encode()))
             await asyncio.sleep(start+i*min(LETTER_S, TEXT_S/len(text))-time.monotonic())  # the user sees it being typed
