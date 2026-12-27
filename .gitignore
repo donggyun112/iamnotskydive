@@ -6,3 +6,5 @@ __pycache__/
 runs/
 /apps/jspaint/
 .DS_Store
+/native/cua/
+/native/target/

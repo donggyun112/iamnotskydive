@@ -57,6 +57,17 @@ The launcher opens the app in an isolated browser. A separate window shows the a
 
 Replace `sudoku` with `bricks`, `pong`, `paint`, or `square` to try another app. To run `jspaint`, place a copy of [JS Paint](https://github.com/1j01/jspaint) in `apps/jspaint/` with `index.html` at the top level.
 
+### Work on the Mac itself
+
+The agent can also work on your whole main screen, with an orange pointer of its own. This needs [Rust](https://rustup.rs) and Xcode's command line tools. Build the input library once. It uses [Cua](https://github.com/trycua/cua).
+
+```sh
+native/build.sh
+.venv/bin/python launch_mac.py "Open the Calculator and work out 47 × 23 - 18"
+```
+
+Allow Screen Recording and Accessibility for your terminal when macOS asks. Everything visible on the screen is sent to the model and saved in `runs/`. The agent can click and type in any app it sees, including a terminal. It borrows your own pointer for the Dock, the menu bar, the desktop and drags inside browsers.
+
 <details>
 <summary>Options and session recordings</summary>
 

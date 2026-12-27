@@ -1,0 +1,13 @@
+[package]
+name = "cuabridge"
+version = "0.0.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+platform-macos = { path = "cua/libs/cua-driver/rust/crates/platform-macos" }
+
+[workspace]
+exclude = ["cua"]

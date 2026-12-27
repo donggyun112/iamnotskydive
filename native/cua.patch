@@ -1,0 +1,26 @@
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/input/interactive.rs b/libs/cua-driver/rust/crates/platform-macos/src/input/interactive.rs
+index 99fe515..12100a2 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/input/interactive.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/input/interactive.rs
+@@ -189,7 +189,7 @@ fn target_window_bounds(config: &InteractiveInputConfig) -> Result<crate::window
+         });
+     }
+     crate::windows::describe_window(config.window_id)
+-        .filter(|window| window.pid == config.pid && window.layer == 0)
++        .filter(|window| window.pid == config.pid)
+         .map(|window| window.bounds)
+         .ok_or_else(|| {
+             InteractiveInputError::InvalidTarget(format!(
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs b/libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs
+index a77aaa3..969d697 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs
+@@ -565,7 +565,7 @@ fn post_stamped(route: PostRoute, pid: i32, event: &CGEvent, stamp: Option<Windo
+ /// Post an event an interactive session built to its window, through both
+ /// transports.
+ pub(super) fn post_mouse_event(pid: i32, event: &CGEvent, stamp: WindowStamp) {
+-    post_stamped(PostRoute::SkyLightAndPublic, pid, event, Some(stamp));
++    post_stamped(background_route(), pid, event, Some(stamp));
+ }
+ 
+ /// An ID for one gesture's events (see [`WindowStamp::gesture`]).
