@@ -58,6 +58,19 @@ class Carrying(unittest.IsolatedAsyncioTestCase):
             s.admit(r, RELEASE)
         self.assertEqual(s.page.done, [('down', 'Shift'), ('insert_text', 'a'), ('up', 'Shift')])
 
+    async def test_a_held_key_repeats_until_release(self):
+        s = session()
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            for act in (dict(action='hold', value='Backspace'), dict(action='sleep', value=500), RELEASE):
+                s.admit(r, act)
+        self.assertEqual((s.page.done[0], s.page.done[-1]), (('down', 'Backspace'), ('up', 'Backspace')))
+        self.assertIn(len(s.page.done), range(5, 10))  # the first, one about every 40 ms after 250, and the release
+        sent = len(s.page.done)
+        await asyncio.sleep(.1)
+        self.assertEqual(len(s.page.done), sent)
+
     async def test_release_goes_on_after_a_failure(self):
         s = session()
         s.held_buttons, s.held_keys = {'left'}, ['Shift']

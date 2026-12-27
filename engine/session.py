@@ -18,6 +18,7 @@ from .screen import Changes, Frame, decode
 
 STEP = 64        # pixels between two pointer positions while a button is down
 STEP_S = .004    # seconds between them
+REPEAT_AFTER_S, REPEAT_S = .25, .04  # a key that stays down starts to repeat after this long, and then this often
 MOST_WAITING = 4  # gestures that may wait for the executor. A longer reply is read on once there is room.
 ALIVE = ('queued', 'in flight', 'ACK')
 
@@ -69,6 +70,7 @@ class Session:
         self.track = []           # pointer positions, for the viewer
         self.held_buttons = set()
         self.held_keys = []
+        self.repeating = None  # the task that repeats the key held last
         self.history = []         # every admitted command, see enqueue
         self.finished = 0         # how many of them have ended
         self.ended = asyncio.Event()
@@ -336,6 +338,8 @@ class Session:
         op, value, mouse, keyboard = row['action'], row['value'], self.page.mouse, self.page.keyboard
         if op in ('key', 'hold') and value.lower() in ('c', 'v', 'x') and {'Meta', 'Control'} & set(self.held_keys):
             raise ValueError("the clipboard is the user's own")
+        if op in ('key', 'hold', 'text'):
+            await self.stop_repeating()  # as on a keyboard, where only the last key repeats
         if op == 'move':
             await self.move(row['target'])
         elif op == 'click':
@@ -356,6 +360,8 @@ class Session:
             if value not in self.held_keys:
                 await keyboard.down(value)
                 self.held_keys.append(value)
+                if value not in MODIFIERS:
+                    self.repeating = asyncio.create_task(self.repeat(value))
         elif op == 'key':
             key = playwright_key(value)
             if any(k in self.held_keys for k in key.split('+')):
@@ -394,8 +400,23 @@ class Session:
         self.held_buttons.discard(button)
         self.point('mouseup')
 
+    async def repeat(self, key):
+        """A key that stays down repeats, as on a keyboard."""
+        await asyncio.sleep(REPEAT_AFTER_S)
+        while True:
+            await self.page.keyboard.down(key)
+            await asyncio.sleep(REPEAT_S)
+
+    async def stop_repeating(self):
+        """Over before anything else is sent, so that no repeat comes after the key went up."""
+        if self.repeating:
+            self.repeating.cancel()
+            await asyncio.gather(self.repeating, return_exceptions=True)
+            self.repeating = None
+
     async def release(self):
         """Let go of everything this session holds, even if one of them fails."""
+        await self.stop_repeating()
         errors = []
         for button in sorted(self.held_buttons):
             try:

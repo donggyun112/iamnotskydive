@@ -14,8 +14,8 @@ from .screen import speeds
 
 SHORTEST = .25          # seconds between two requests, at the least
 LANES = 4               # requests that may be under way at the same time
-PER_MINUTE = 1_000_000  # input tokens the service accepts in a minute
-MOST = 30_000           # input tokens of one request, however long the task
+PER_MINUTE = 1_000_000  # input tokens a minute. The service allows 4,000,000, but every earlier screen makes a reply about 60 ms later
+MOST = 60_000           # input tokens of one request, however long the task. Half of it lost what showed 10 s before
 SETTLE = .2             # seconds a finished input may still be changing the screen
 MOVING = .5             # this much uninterrupted change starts tracking
 STILL = 1               # this much stillness ends it

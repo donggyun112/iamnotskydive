@@ -2,6 +2,7 @@ import asyncio
 import json
 import time
 import unittest
+from unittest import mock
 
 from engine.requests import Reply
 from tests.fakes import Page, Terra, frame, jpg, play, reply, requests, session, trace
@@ -54,6 +55,13 @@ class Replies(unittest.IsolatedAsyncioTestCase):
         await answer(self.r, one, 'scroll 5\n'*6)
         self.assertEqual(len(self.s.history), 3)
         self.assertIn('Repeated', one.format_error)
+
+    async def test_a_key_may_be_pressed_many_times(self):
+        one = reply(self.s)
+        self.s.owner = None
+        with mock.patch('engine.session.MOST_WAITING', 99):
+            await answer(self.r, one, 'key Backspace\n'*11)
+        self.assertEqual((len(self.s.history), one.format_error), (11, None))
 
     async def test_words_without_any_input_end_as_blocked(self):
         class Saying(Terra):

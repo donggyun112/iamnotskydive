@@ -11,6 +11,7 @@ from .screen import Frame
 from .session import Duplicate, Refused, Stale
 
 REPEATS = 4  # the same line this many times in a row ends a reply
+TAPS = 40    # but a key may be meant that often, to erase or to step
 STUCK = 20  # replies in a row that say something and bring no input: the task is blocked. Empty ones only wait
 
 
@@ -167,7 +168,7 @@ class Requests:
             async for act in self.commands(reply, lines, arriving):
                 repeats = repeats+1 if act == previous else 1
                 previous = act
-                if repeats >= REPEATS:
+                if repeats >= (TAPS if act['action'] == 'key' else REPEATS):
                     s.refuse(reply, act, 'skipped', 'stream repetition')
                     reply.format_error = 'Repeated identical command. Reassess current pixels and execution history.'
                     return
