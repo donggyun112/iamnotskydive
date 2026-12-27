@@ -2,26 +2,17 @@
 
 **A real-time computer-use agent.** It watches a screen, thinks and moves the mouse at the same time, using an off-the-shelf vision-language model.
 
+<img src="docs/drawing.webp" alt="오른쪽 그림을 보고 그림판에 심슨을 그리는 장면">
+
 <table>
   <tr>
-    <td align="center"><img src="docs/breakout.webp" width="330" alt="벽돌깨기에서 공을 연속으로 받아내는 장면"></td>
-    <td align="center"><img src="docs/drawing.webp" width="400" alt="그림판에 심슨을 그리는 장면"></td>
-  </tr>
-  <tr>
-    <td align="center"><b>벽돌깨기</b> · 실제 속도<br>이 판에서 공 25개 중 22개를 받음</td>
-    <td align="center"><b>그림판</b> · 4배속<br>처음에 한 번 본 그림을 51초 만에 그림</td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/pong.webp" width="330" alt="핑퐁에서 공이 떨어질 자리에 미리 가서 기다리는 장면"></td>
-    <td align="center"><img src="docs/sudoku.webp" width="400" alt="스도쿠의 빈칸을 채우는 장면"></td>
-  </tr>
-  <tr>
-    <td align="center"><b>핑퐁</b> · 실제 속도<br>이 판에서 공 8개 중 7개를 받음</td>
-    <td align="center"><b>스도쿠</b> · 실제 속도<br>요청 3번, 8초 만에 완성</td>
+    <td><img src="docs/breakout.webp" alt="벽돌깨기에서 공을 연속으로 받아내는 장면"></td>
+    <td><img src="docs/pong.webp" alt="핑퐁에서 공이 떨어질 자리에 미리 가서 기다리는 장면"></td>
+    <td><img src="docs/sudoku.webp" alt="스도쿠의 빈칸을 채우는 장면"></td>
   </tr>
 </table>
 
-모델은 화면 사진만 보고 마우스와 키보드로만 조작합니다. 게임별 코드는 없고, 네 장면 모두 같은 엔진입니다.
+모델은 화면 사진만 보고 마우스와 키보드로만 조작합니다. 게임별 코드는 없습니다.
 
 ## 어떻게 빠른가
 
