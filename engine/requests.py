@@ -59,11 +59,12 @@ class Requests:
                 if s.frames and s.frames[-1] is not newest:
                     newest, came = s.frames[-1], time.monotonic()
                 if s.detail:
-                    if active:
+                    if len(active) >= (LANES if pace.tracking else 1):
                         await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
                         continue
                     s.detail_next = True
-                    await s.fresh(time.monotonic())
+                    while s.detail_next and not s.stop:  # taken once the inputs before it have ended
+                        await s.fresh(time.monotonic())
                 # On its own clock, so that fewer requests do not mean fewer samples.
                 if pace.tracking and measuring is None and time.monotonic() >= measured+.25:
                     measured = time.monotonic()
@@ -71,7 +72,7 @@ class Requests:
                 gap = pace.interval()
                 # The model chose this pause itself.
                 paused = any(r['action'] == 'wait' for r in s.history[s.finished:])
-                free = len(active) < (LANES if pace.tracking else 1) and (not pace.tracking or time.monotonic() >= sent+gap)
+                free = len(active) < (LANES if pace.tracking else 1) and (not pace.tracking or s.detail or time.monotonic() >= sent+gap)
                 frame = None
                 if free and not paused and (s.detail or not pace.resting(asked_at)):
                     frame = self.next_frame(last)
@@ -110,7 +111,8 @@ class Requests:
         s.asked += 1
         reply = Reply(n=s.asked, frame=frame, boundary=frame.finished, prior=len(s.history), closer=s.detail,
                       unseen=self.pace.tracking and frame.finished < len(s.history))
-        s.detail = False
+        if s.detail:
+            s.detail, s.looked = False, reply.n
         answer, self.answer = self.answer, None
         self.pace.delay_ms = s.input_delay()
         return reply, self.conversation.ask(s, reply, answer, self.pace.input_limit()), answer

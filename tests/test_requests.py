@@ -3,7 +3,7 @@ import json
 import unittest
 
 from engine.requests import Reply
-from tests.fakes import Terra, frame, jpg, play, reply, requests, session, trace
+from tests.fakes import Page, Terra, frame, jpg, play, reply, requests, session, trace
 
 
 def state(messages):
@@ -64,6 +64,39 @@ class Replies(unittest.IsolatedAsyncioTestCase):
         one = reply(self.s)
         await answer(self.r, one, 'inspect\nclick\n')
         self.assertEqual((self.s.detail, self.s.history), (True, []))
+
+    async def test_a_reply_older_than_the_closer_look_does_not_ask_again(self):
+        self.s.looked = 2
+        await answer(self.r, reply(self.s), 'inspect\n')
+        self.assertEqual((self.s.detail, self.s.refused[-1]['status']), (False, 'skipped'))
+
+    async def test_the_closer_look_does_not_wait_for_a_slow_reply(self):
+        class Slow(Terra):
+            async def reply(self, messages, number):
+                self.think = 1.5 if number == 3 else .02
+                async for line in super().reply(messages, number):
+                    yield line
+
+        class Moving(Page):
+            x = 0
+
+            async def screenshot(self, **_):
+                await asyncio.sleep(.005)
+                self.x = (self.x+40) % 1200
+                return jpg(self.x)
+
+            async def closer_look(self):
+                return jpg(self.x)
+
+        def prepare(s):
+            s.page = Moving()
+        s, r = await play(Slow('', '', '', 'inspect\n'), seconds=2.5, prepare=prepare)
+        s.trace.close()
+        asked = next(x['t'] for x in trace(s, 'refused') if x['status'] == 'inspection')
+        third = next(x['t'] for x in trace(s, 'reply') if x['reply'] == 3)
+        closer = next(x['t'] for x in trace(s, 'request') if x['reply'] == s.looked)
+        self.assertLess(closer-asked, 400)
+        self.assertLess(closer, third)
 
     async def test_a_slow_reply_is_told_later(self):
         one, two = reply(self.s, 1), reply(self.s, 2, frame(self.s, 2))

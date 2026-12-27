@@ -302,8 +302,8 @@ class Desktop:
     async def evaluate(self, script):
         raise Error('a screen has no page to ask')
 
-    async def new_cdp_session(self, page):
-        raise Error('the screen has no closer view')
+    async def closer_look(self):
+        return await self.screenshot(quality=95)
 
     async def screenshot(self, path=None, quality=78, **_):
         """macOS sends a picture whenever the screen changes, so the last one is the current one."""

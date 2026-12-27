@@ -63,6 +63,7 @@ class Session:
         self.closing = False
         self.detail = False       # the model asked for a closer look
         self.detail_next = False  # the next capture is the closer look
+        self.looked = 0           # the newest request that carried one
         # input
         self.cursor = tuple(v//2 for v in self.size)
         self.track = []           # pointer positions, for the viewer
@@ -124,6 +125,8 @@ class Session:
             await asyncio.sleep(.025)
 
     async def closer_look(self):
+        if hasattr(self.page, 'closer_look'):
+            return await self.page.closer_look()
         cdp = await self.page.context.new_cdp_session(self.page)
         try:
             view = (await cdp.send('Page.getLayoutMetrics'))['cssVisualViewport']
@@ -199,6 +202,9 @@ class Session:
         self.format_error = None
         prior = len(self.history) if newer else reply.prior
         if act['action'] == 'inspect':
+            if reply.n < self.looked:
+                self.refuse(reply, act, 'skipped', 'same input outstanding at capture')
+                raise Duplicate('same input outstanding at capture')
             self.detail = True
             reason = 'Requested closer view of the full screen.'
             self.refuse(reply, act, 'inspection', reason)
