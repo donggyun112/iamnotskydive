@@ -24,7 +24,7 @@ from .viewer import follow, write_replay
 async def run(page, goal, out, viewer=None):
     """Work on the goal until the model says it is done. Everything that happened is written to the folder `out`.
 
-    Returns 'done'. An error of the page or the service is raised after the inputs were released and the records written."""
+    Returns 'done', or 'blocked' when the model gets nowhere. An error of the page or the service is raised after the inputs were released and the records written."""
     s = Session(page, goal, out)
     conversation, terra = Conversation(out, goal), Terra()
     page.on('download', s.download)

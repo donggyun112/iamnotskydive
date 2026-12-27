@@ -53,7 +53,7 @@ def main():
     except (KeyboardInterrupt, asyncio.CancelledError):
         status = 'stopped'
     print(status)
-    return 0 if status == 'done' else 1
+    return dict(done=0, blocked=2).get(status, 1)
 
 
 if __name__ == '__main__':

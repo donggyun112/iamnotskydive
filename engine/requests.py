@@ -11,6 +11,7 @@ from .screen import Frame
 from .session import Duplicate, Refused, Stale
 
 REPEATS = 4  # the same line this many times in a row ends a reply
+STUCK = 20  # replies in a row that say something and bring no input: the task is blocked. Empty ones only wait
 
 
 @dataclass
@@ -38,6 +39,7 @@ class Requests:
         self.newest = 0       # newest reply that has ended
         self.answer = None    # to a memo or history line, for the next request
         self.stalled = False  # the last reply never came
+        self.stuck = 0        # see STUCK
 
     async def run(self):
         """Ask again and again until the task has ended. Never waits for a command to be carried out."""
@@ -139,6 +141,10 @@ class Requests:
             self.pace.replied(reply.acted)
         self.conversation.answered(reply)
         s.log('reply', reply=reply.n, commands=reply.count, error=reply.format_error)
+        self.stuck = 0 if reply.count else self.stuck+bool(reply.text)
+        if self.stuck >= STUCK and not s.stop:
+            s.stop = 'blocked'
+            s.log('blocked', reply=reply.n, last=reply.text[:200])
 
     async def read(self, reply, arriving):
         """Hand each command over as soon as its line is complete. A refused command ends the reply:

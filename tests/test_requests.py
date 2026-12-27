@@ -54,6 +54,20 @@ class Replies(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.s.history), 3)
         self.assertIn('Repeated', one.format_error)
 
+    async def test_words_without_any_input_end_as_blocked(self):
+        class Saying(Terra):
+            text = ''
+
+            async def reply(self, messages, number):
+                yield self.text
+        self.r.terra = Saying()
+        for text, times, stop in (('tasks\n', 19, None), ('click\n', 1, None), ('', 30, None), ('tasks\n', 19, None), ('tasks\n', 1, 'blocked')):
+            Saying.text = text
+            for _ in range(times):
+                self.s.asked += 1
+                await self.r.one(reply(self.s, self.s.asked), [], None)
+            self.assertEqual(self.s.stop, stop)
+
     async def test_a_plan_alone_is_noticed(self):
         one, two = reply(self.s), reply(self.s, 2)
         await answer(self.r, one, 'plan paint the roof\n')

@@ -4,7 +4,7 @@ import re
 BUTTONS = ('left', 'right', 'middle')
 MODIFIERS = ('Shift', 'Control', 'Alt', 'Meta')
 KEYS = ('Enter', 'Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'Backspace',
-        'Home', 'End', 'ctrl+z', 'ctrl+a', 'ctrl+y', 'ctrl+shift+z', 'ctrl+shift+a')
+        'Delete', 'Home', 'End', 'PageUp', 'PageDown', 'ctrl+z', 'ctrl+a', 'ctrl+y', 'ctrl+shift+z', 'ctrl+shift+a')
 HOLDS = MODIFIERS + tuple(k for k in KEYS if '+' not in k)
 
 FORMAT = ("Send commands first, one per line, or an empty response. No preamble or Markdown. "
@@ -52,6 +52,8 @@ def move(line, size):
 
 def command(line, size):
     op, _, value = line.partition(' ')
+    if op in ('press', 'hold') and len(value) == 1 and value.isprintable() and value != ' ':
+        return dict(action='key' if op == 'press' else 'hold', value=value)
     if line.startswith('move'):
         return move(line, size)
     if op == 'click':

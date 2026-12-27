@@ -19,6 +19,7 @@ SYSTEM = dict(role='system', content=(Path(__file__).parent/'prompt.txt').read_t
 RECENT = 12  # ended commands a request reports
 KEEP = 30    # seconds a screen stays in the requests, where their size allows it
 ROOM = .8    # the share of the limit a cut leaves at the most
+SAID = 1500  # tokens of the model's own replies that always stay, half a minute of a game, or it does again what it did
 
 # Only with the first screen of a task. The thinking itself is not seen again, the line it leaves is.
 PLAN_FIRST = """This is the first screen of the task. Work out how to reach the whole goal before you act.
@@ -170,8 +171,20 @@ def fit(events, limit, same=(), empty=()):
             old[k] = place(m)
             total += tokens(old[k])-tokens(m)
     plan = next((m for m in reversed(old) if has_plan(m)), None)  # the newest plan stays
+    said, own = 0, set()
+    for m in reversed(old):
+        said += tokens(m) if m['role'] == 'assistant' else 0
+        if said > SAID:
+            break
+        own.add(id(m) if m['role'] == 'assistant' else None)
+    kept = []
     while old and total > goal and not (fits and screens(old[0])):
-        total -= tokens(old.pop(0))
+        m = old.pop(0)
+        if id(m) in own:
+            kept.append(m)
+        else:
+            total -= tokens(m)
+    old = kept+old
     if plan and not any(m is plan for m in old):
         old.insert(0, plan)
     return old+new

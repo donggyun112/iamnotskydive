@@ -22,11 +22,15 @@ class Commands(unittest.TestCase):
             ('move', None), ('drag', 'left'), ('drag', 'right'), ('release', None), ('hold', 'Shift'), ('key', 'Enter'),
             ('text', 'a b'), ('scroll', -800), ('sleep', 32), ('sleep', 12.5), ('wait', 2500), ('inspect', None)])
 
+    def test_one_character(self):
+        self.assertEqual([(a['action'], a['value']) for a in read('hold Meta\npress r\nrelease\npress A\nhold w\nkey pagedown\n')[0] if 'value' in a],
+                         [('hold', 'Meta'), ('key', 'r'), ('key', 'A'), ('hold', 'w'), ('key', 'PageDown')])
+
     def test_the_pointer_stops_at_the_edge(self):
         self.assertEqual([(a['x'], a['y']) for a in read('move9999,9999\nmoveX3,4\nmove 5 6\n')[0]], [(1023, 659), (3, 4), (5, 6)])
 
     def test_anything_else_is_an_error(self):
-        for line in ('move12', 'move-1,2', 'click 1,2', 'drag 1,2 3,4', 'drag up', 'path linear 1,2 3,4', 'inspect 3,4', 'hold x',
+        for line in ('move12', 'move-1,2', 'click 1,2', 'drag 1,2 3,4', 'drag up', 'path linear 1,2 3,4', 'inspect 3,4', 'hold xy', 'press', 'press Enter',
                      'key F5', 'key c', 'scroll up', 'sleep99999', 'wait soon', 'Clicking now', '{"action":"click"}', 'done',
                      'memo write ../x y', 'memo read a b', 'history item x', 'release all', 'text'):
             with self.subTest(line), self.assertRaises(ValueError):

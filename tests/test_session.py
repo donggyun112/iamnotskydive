@@ -84,6 +84,15 @@ class Carrying(unittest.IsolatedAsyncioTestCase):
             s.admit(reply(s), dict(action='text', value='a'))
         self.assertEqual((s.page.done, s.history[0]['text_field_focused']), ([('type', 'a')], False))
 
+    async def test_the_clipboard_is_out_of_reach_of_shortcuts(self):
+        s = session()
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            for act in (dict(action='hold', value='Meta'), dict(action='key', value='v')):
+                s.admit(r, act)
+        self.assertEqual([h['status'] for h in s.history], ['ACK', "unconfirmed the clipboard is the user's own"])
+
     async def test_waits(self):
         s = session()
         frame(s)

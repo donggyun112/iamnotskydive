@@ -324,6 +324,8 @@ class Session:
 
     async def send(self, row):
         op, value, mouse, keyboard = row['action'], row['value'], self.page.mouse, self.page.keyboard
+        if op in ('key', 'hold') and value.lower() in ('c', 'v', 'x') and {'Meta', 'Control'} & set(self.held_keys):
+            raise ValueError("the clipboard is the user's own")
         if op == 'move':
             await self.move(row['target'])
         elif op == 'click':
@@ -348,7 +350,7 @@ class Session:
             key = playwright_key(value)
             if any(k in self.held_keys for k in key.split('+')):
                 raise ValueError('release overlapping held key before press')
-            await keyboard.press(key)
+            await (keyboard.type if len(key) == 1 and not self.held_keys else keyboard.press)(key)  # type keeps capitals
         elif op == 'text':
             if await self.text_field_focused() is False:
                 row['text_field_focused'] = False  # told to the model, still typed

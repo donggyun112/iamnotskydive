@@ -96,9 +96,18 @@ class Requests(unittest.TestCase):
                 messages = self.ask(n, answer)
         self.assertEqual(self.screens(messages), [1, 2, 3, 4, 5, 6])
         with mock.patch('engine.conversation.difference', return_value=10**6):
-            messages = self.ask(7, limit=sum(map(tokens, messages)))
+            messages = self.ask(7, limit=sum(map(tokens, messages))+500)  # less than one more screen
         self.assertEqual(self.screens(messages), [1, 3, 5, 6, 7])
         self.assertEqual([len(m['content']) for m in messages if m['role'] == 'user'], [2, 1, 2, 2, 3, 3])
+
+    def test_its_own_replies_stay_when_there_is_only_room_for_two_screens(self):
+        for n in range(1, 41):
+            messages = self.ask(n, 'press r\n' if n == 1 else f'move{n},1\n', limit=100)
+        said = [m['content'] for m in messages if m['role'] == 'assistant']
+        self.assertEqual((said[0], len(said), self.screens(messages)), ('press r\n', 39, [39, 40]))
+        for n in range(41, 400):
+            messages = self.ask(n, f'move{n},1\n', limit=100)
+        self.assertLessEqual(sum(tokens(m) for m in messages if m['role'] == 'assistant'), 1600)
 
     def test_history_and_notes(self):
         for n in range(1, 11):
@@ -106,7 +115,7 @@ class Requests(unittest.TestCase):
 
         def look(action, verb, text='', **more):
             return look_up(self.s.out, self.chat.turns, self.s.goal, dict(action=action, verb=verb, text=text, **more))
-        self.assertEqual([i['id'] for i in look('history', 'items')['items']], list(range(10, 2, -1)))
+        self.assertEqual([i['id'] for i in look('history', 'items')['items']], list(range(10, 0, -1)))
         self.assertEqual([i['id'] for i in look('history', 'search', 'MOVE7')['items']], [7])
         self.assertEqual(look('history', 'item', '3')['image']['type'], 'input_image')
         self.assertEqual(look('history', 'item', '99'), dict(items=[]))
