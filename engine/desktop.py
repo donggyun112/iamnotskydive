@@ -14,6 +14,8 @@ user's pointer, and gives it and the front window back at the release. A click d
 bar and open menus take the real pointer only, so there a click borrows it too."""
 import asyncio
 import ctypes
+import itertools
+import os
 import threading
 import time
 from pathlib import Path
@@ -24,16 +26,17 @@ import objc
 import CoreMedia
 import Quartz
 import ScreenCaptureKit as Kit
-from AppKit import (NSApplication, NSBezierPath, NSColor, NSImage, NSImageView, NSObject, NSRunningApplication, NSScreenSaverWindowLevel,
-                    NSWindow, NSWorkspace)
+from AppKit import NSApplication, NSColor, NSObject, NSRunningApplication, NSScreenSaverWindowLevel, NSWindow, NSWorkspace
 from Quartz import CATransaction
 from playwright.async_api import Error
 
 LIBRARY = Path(__file__).resolve().parent.parent/'native/target/release/libcuabridge.dylib'
+OURS = os.getpid(), os.getppid()
 BITS = dict(Shift=1, Control=2, Alt=4, Meta=8, ControlOrMeta=8)
 BUTTONS = ('left', 'right', 'middle')
 NAMES = dict(Enter='return', ArrowLeft='left', ArrowRight='right', ArrowUp='up', ArrowDown='down')
 MOVE, PRESS, RELEASE = range(3)
+START_S = 6  # an app the engine opened may come forward this long afterwards
 CLICK_S = .03  # a button still down after this is held, not clicked
 REAL = (  # by button: what the real mouse sends for a move, a press and a release while it is held
     (Quartz.kCGEventLeftMouseDragged, Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp),
@@ -50,7 +53,8 @@ def bridge():
     for name, arguments, result in (
             ('cua_open', [whole, bits], pointer), ('cua_close', [pointer], None),
             ('cua_select', [whole, bits], ctypes.c_bool), ('cua_rest', [whole, bits], ctypes.c_bool),
-            ('cua_front', [whole, bits], ctypes.c_bool),
+            ('cua_front', [whole, bits], ctypes.c_bool), ('cua_front_app', [], whole), ('cua_keyboard', [whole, bits], ctypes.c_bool),
+            ('cua_raise', [whole, bits], ctypes.c_bool),
             ('cua_pointer', [pointer, whole, whole, bits, real, real], whole), ('cua_scroll', [pointer, real, real, real], whole),
             ('cua_key', [pointer, text, ctypes.c_bool, bits], whole), ('cua_text', [pointer, text], whole)):
         function = getattr(library, name)
@@ -60,20 +64,23 @@ def bridge():
 
 class Output(NSObject, protocols=[objc.protocolNamed('SCStreamOutput')]):
     def stream_didOutputSampleBuffer_ofType_(self, stream, sample, kind):
-        try:  # an exception here would end the process
-            image = CoreMedia.CMSampleBufferGetImageBuffer(sample)
-            if image is None:
+        with self.busy:
+            if self.over:
                 return
-            Quartz.CVPixelBufferLockBaseAddress(image, 1)
-            try:
-                height, row = Quartz.CVPixelBufferGetHeight(image), Quartz.CVPixelBufferGetBytesPerRow(image)
-                data = np.frombuffer(Quartz.CVPixelBufferGetBaseAddress(image).as_buffer(row*height), np.uint8)
-                self.picture = data.reshape(height, -1, 4)[:, :Quartz.CVPixelBufferGetWidth(image), :3].copy()
-            finally:
-                Quartz.CVPixelBufferUnlockBaseAddress(image, 1)
-            self.came.set()
-        except Exception as error:
-            self.error = error
+            try:  # an exception here would end the process
+                image = CoreMedia.CMSampleBufferGetImageBuffer(sample)
+                if image is None:
+                    return
+                Quartz.CVPixelBufferLockBaseAddress(image, 1)
+                try:
+                    height, row = Quartz.CVPixelBufferGetHeight(image), Quartz.CVPixelBufferGetBytesPerRow(image)
+                    data = np.frombuffer(Quartz.CVPixelBufferGetBaseAddress(image).as_buffer(row*height), np.uint8)
+                    self.picture = data.reshape(height, -1, 4)[:, :Quartz.CVPixelBufferGetWidth(image), :3].copy()
+                finally:
+                    Quartz.CVPixelBufferUnlockBaseAddress(image, 1)
+                self.came.set()
+            except Exception as error:
+                self.error = error
 
 
 def answer(call):
@@ -89,35 +96,90 @@ def answer(call):
 
 
 class Arrow:
-    """Shows the user where the engine's pointer is. Clicks go through it and the model's pictures leave it out."""
-    def __init__(self, height):
+    """Shows the user where the engine's pointer is. Clicks go through it and the model's pictures leave it out.
+
+    An input takes a moment, too short to see. So the arrow glides after it, a line stays behind for a while and a
+    press sends out a ring. macOS draws all of it by itself, no input waits."""
+    def __init__(self, width, height):
         self.height = height  # AppKit counts from the bottom of the screen
-        image = NSImage.alloc().initWithSize_((26, 34))
-        image.lockFocus()
-        shape = NSBezierPath.bezierPath()
-        shape.moveToPoint_((2, 32))
-        for corner in ((2, 7), (8.5, 13), (13, 3), (17.5, 5), (13, 14.5), (22, 14.5)):
-            shape.lineToPoint_(corner)
-        shape.closePath()
-        shape.setLineWidth_(3)
-        NSColor.whiteColor().set()
-        shape.stroke()
-        NSColor.systemOrangeColor().set()
-        shape.fill()
-        image.unlockFocus()
-        self.window = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(((0, 0), (26, 34)), 0, 2, False)
+        self.window = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(((0, 0), (width, height)), 0, 2, False)
         self.window.setReleasedWhenClosed_(False)
         self.window.setOpaque_(False)
         self.window.setBackgroundColor_(NSColor.clearColor())
         self.window.setIgnoresMouseEvents_(True)
         self.window.setLevel_(NSScreenSaverWindowLevel)
         self.window.setCollectionBehavior_(1 | 16 | 256)  # on every space, in place, also over full-screen apps
-        self.window.setContentView_(NSImageView.imageViewWithImage_(image))
-        self.show(0, 0)
+        self.root = Quartz.CALayer.layer()
+        self.window.contentView().setLayer_(self.root)
+        self.window.contentView().setWantsLayer_(True)
 
-    def show(self, x, y):
-        self.window.setFrameOrigin_((x-2, self.height-y-32))  # the tip is at (2, 32)
+        self.pink = Quartz.CGColorCreateSRGB(1, .16, .52, 1)  # unlike any pointer of macOS
+        self.lines = itertools.cycle([self.shape(5) for _ in range(64)])
+        circle = Quartz.CGPathCreateWithEllipseInRect(((-26, -26), (52, 52)), None)
+        self.rings = itertools.cycle([self.shape(4, circle) for _ in range(12)])
+        tip = Quartz.CGPathCreateMutable()
+        Quartz.CGPathAddLines(tip, None, ((0, 0), (21, -8), (11, -12), (7.5, -22)), 4)
+        Quartz.CGPathCloseSubpath(tip)
+        self.arrow = Quartz.CALayer.layer()
+        self.root.addSublayer_(self.arrow)
+        for color, width in ((Quartz.CGColorCreateSRGB(1, 1, 1, 1), 8), (self.pink, 3)):
+            layer = self.shape(width, tip, self.arrow)
+            layer.setStrokeColor_(color)
+            layer.setFillColor_(color)
+            layer.setOpacity_(1)
+        self.arrow.setShadowOpacity_(.5)
+        self.arrow.setShadowRadius_(4)
+        self.at = None
         self.window.orderFrontRegardless()
+
+    def shape(self, width, path=None, parent=None):
+        layer = Quartz.CAShapeLayer.layer()
+        layer.setContentsScale_(self.window.backingScaleFactor())
+        layer.setPath_(path)
+        layer.setStrokeColor_(self.pink)
+        layer.setFillColor_(None)
+        layer.setLineWidth_(width)
+        layer.setLineJoin_('round')
+        layer.setLineCap_('round' if parent else 'butt')  # overlapping round ends would show as dots
+        layer.setOpacity_(0)
+        (parent or self.root).addSublayer_(layer)
+        return layer
+
+    def animate(self, layer, key, start, end, seconds):
+        change = Quartz.CABasicAnimation.animationWithKeyPath_(key)
+        change.setFromValue_(start)
+        change.setToValue_(end)
+        change.setDuration_(seconds)
+        layer.addAnimation_forKey_(change, key)
+
+    def show(self, x, y, held=False):
+        to = (x, self.height-y)
+        if to == self.at:
+            return
+        CATransaction.begin()
+        CATransaction.setDisableActions_(True)
+        if self.at:
+            line = next(self.lines)
+            path = Quartz.CGPathCreateMutable()
+            Quartz.CGPathAddLines(path, None, (self.at, to), 2)
+            line.setPath_(path)
+            self.animate(line, 'opacity', .75, 0, .8)
+        CATransaction.commit()
+        CATransaction.begin()
+        CATransaction.setAnimationDuration_(0 if not self.at else .05 if held else .22)
+        self.arrow.setPosition_(to)  # glides there from wherever it is seen now
+        CATransaction.commit()
+        CATransaction.flush()
+        self.at = to
+
+    def press(self):
+        ring = next(self.rings)
+        CATransaction.begin()
+        CATransaction.setDisableActions_(True)
+        ring.setPosition_(self.at or (0, 0))
+        self.animate(ring, 'opacity', 1, 0, .6)
+        self.animate(ring, 'transform.scale', .2, 1, .6)
+        CATransaction.commit()
         CATransaction.flush()
 
 
@@ -136,6 +198,10 @@ def visible(wanted):
     for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements, 0):
         if wanted(w):
             return w['kCGWindowOwnerPID'], w['kCGWindowNumber']
+
+
+def window_of(process):
+    return visible(lambda w: w['kCGWindowOwnerPID'] == process and w['kCGWindowLayer'] == 0)
 
 
 def front_window():
@@ -165,13 +231,19 @@ class Desktop:
         self.soon = None      # a button that went down in a browser and may still be a click
         self.borrowed = None  # the button the user's pointer holds, where it was and which window was in front
         self.turn = asyncio.Lock()
+        self.acted = -START_S  # when the engine last did something that can bring an app forward
+        self.posted = 0        # when the engine last used the real mouse or keyboard
+        self.home = None       # the app the user works in
+        self.closed = threading.Event()
         self.sessions = {}    # (process, window): Cua's connection to it
 
     async def __aenter__(self):
         NSApplication.sharedApplication().setActivationPolicy_(1)  # connects this process to the screen, without a Dock icon
-        self.arrow = Arrow(self.viewport_size['height'])
+        self.arrow = Arrow(**self.viewport_size)
         self.cua = bridge()
         await asyncio.to_thread(self.start)
+        self.guard = threading.Thread(target=self.keep, daemon=True)
+        self.guard.start()
         return self
 
     async def __aexit__(self, *_):
@@ -179,9 +251,14 @@ class Desktop:
             self.soon = None
             if self.borrowed:
                 self.give_back()  # never leave the user's button down
+        self.closed.set()
+        await asyncio.to_thread(self.guard.join)
         self.arrow.window.close()
         CATransaction.flush()
         await asyncio.to_thread(answer, self.stream.stopCaptureWithCompletionHandler_)
+        self.stream.removeStreamOutput_type_error_(self.output, 0, None)
+        with self.output.busy:
+            self.output.over = True  # Python may end now, no picture is being copied
         front = NSWorkspace.sharedWorkspace().frontmostApplication().processIdentifier()
         if self.typing and self.typing[0] != front:
             self.cua.cua_rest(*self.typing)
@@ -201,8 +278,10 @@ class Desktop:
         settings.setShowsCursor_(False)  # it is the user's, not the engine's
         self.output = Output.alloc().init()
         self.output.picture, self.output.error, self.output.came = None, None, threading.Event()
-        arrow = [w for w in content.windows() if w.windowID() == self.arrow.window.windowNumber()]
-        every = Kit.SCContentFilter.alloc().initWithDisplay_excludingWindows_(display, arrow)
+        self.output.busy, self.output.over = threading.Lock(), False
+        # The arrow, and the field in bar.py that started this process.
+        ours = [w for w in content.windows() if w.owningApplication() and w.owningApplication().processID() in OURS]
+        every = Kit.SCContentFilter.alloc().initWithDisplay_excludingWindows_(display, ours)
         self.stream = Kit.SCStream.alloc().initWithFilter_configuration_delegate_(every, settings, None)
         added, error = self.stream.addStreamOutput_type_sampleHandlerQueue_error_(self.output, 0, None, None)
         error = error if not added else answer(self.stream.startCaptureWithCompletionHandler_)[0]
@@ -233,13 +312,15 @@ class Desktop:
 
     # Mouse and keyboard
 
-    def target(self):
+    def target(self, below=0):
         """The window that gets the input, and where in it, as fractions."""
         x, y = self.at
         # Asked of macOS, since some apps cover the whole screen with a clear window that lets the mouse through.
         number = self.held[1] if self.held else NSWindow.windowNumberAtPoint_belowWindowWithWindowNumber_(
-            (x+.5, self.viewport_size['height']-y-.5), 0)
+            (x+.5, self.viewport_size['height']-y-.5), below)
         for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionIncludingWindow, number) if number else ():
+            if w['kCGWindowOwnerPID'] in OURS:
+                return self.target(number)  # the model does not see it, so it means what is behind
             box = w['kCGWindowBounds']
             return ((w['kCGWindowOwnerPID'], number), min(1, max(0, (x-box['X'])/box['Width'])),
                     min(1, max(0, (y-box['Y'])/box['Height'])))
@@ -267,6 +348,7 @@ class Desktop:
         if phase == MOVE and is_system(window):
             return  # only the real pointer is noticed there
         if phase == PRESS:
+            self.acted = time.monotonic()
             if window != self.typing:
                 self.cua.cua_select(*window)  # otherwise the first press would only select the window
             self.typing = self.held = window
@@ -274,7 +356,44 @@ class Desktop:
         if phase == RELEASE:
             self.held = None
 
+    def keep(self):
+        """An app that opens takes the keyboard. This gives it back to the app the user works in, and leaves the new one
+        on top, where the user and the model see it. The user's own click or Command key may switch apps."""
+        self.home, user = self.cua.cua_front_app(), -1
+        fresh = None  # the app that came forward, until its window is on top
+        while not self.closed.wait(.01):
+            now = time.monotonic()
+            clicked = now-min(Quartz.CGEventSourceSecondsSinceLastEventType(1, kind)
+                              for kind in (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventRightMouseDown))
+            if clicked > self.posted+.1:
+                user = max(user, clicked)
+            if now > self.posted+.1 and Quartz.CGEventSourceFlagsState(1) & Quartz.kCGEventFlagMaskCommand:
+                user = now
+            front = self.cua.cua_front_app()
+            if not front or self.borrowed or self.soon is not None:
+                continue
+            if user > now-1 or now > self.acted+START_S:
+                self.home, fresh = front, None
+            elif front != self.home:
+                fresh = front
+                window = window_of(self.home)
+                if window:
+                    self.cua.cua_keyboard(*window)
+                else:
+                    self.home = front
+            elif fresh and (window := window_of(fresh)):
+                # An app takes the keyboard before its window opens, and without it the window opens behind the user's.
+                # macOS puts a window on top only while its app is in front, so it is in front for that moment.
+                fresh, home = None, window_of(self.home)
+                if front_window() != window and home:
+                    self.cua.cua_keyboard(*window)
+                    self.cua.cua_raise(*window)
+                    while front_window() != window and time.monotonic() < now+.15:
+                        time.sleep(.003)
+                    self.cua.cua_keyboard(*home)
+
     def post(self, kind, button):
+        self.posted = self.acted = time.monotonic()
         event = Quartz.CGEventCreateMouseEvent(None, kind, self.at, button)
         Quartz.CGEventSetFlags(event, sum(flag for bit, flag in FLAGS.items() if self.modifiers & bit))
         if kind != Quartz.kCGEventMouseMoved:
@@ -342,12 +461,13 @@ class Desktop:
     async def move(self, x, y):
         async with self.turn:
             await asyncio.to_thread(self.go, (x, y))
-        self.arrow.show(x, y)
+        self.arrow.show(x, y, self.held or self.borrowed)
 
     async def down(self, key=None, button=None):
         if button:
             async with self.turn:
                 await asyncio.to_thread(self.press_button, BUTTONS.index(button))
+            self.arrow.press()
             if self.soon is not None:
                 self.holding = asyncio.create_task(self.hold())
         else:
@@ -366,6 +486,7 @@ class Desktop:
 
     def search(self):
         """Command+Space is macOS's own, no window takes it. What is typed next goes to Spotlight."""
+        self.posted = self.acted = time.monotonic()
         command = Quartz.kCGEventFlagMaskCommand
         for code, down, flags in ((55, True, command), (49, True, command), (49, False, command), (55, False, 0)):
             event = Quartz.CGEventCreateKeyboardEvent(None, code, down)
@@ -385,6 +506,7 @@ class Desktop:
         return self.session(self.typing)
 
     def key(self, name, down, modifiers=0):
+        self.acted = time.monotonic()
         self.did(self.cua.cua_key(self.keys(), NAMES.get(name, name).lower().encode(), down, self.modifiers | modifiers))
 
     async def press(self, key):
@@ -396,7 +518,8 @@ class Desktop:
         self.key(key, False, modifiers)
 
     async def type(self, text):
-        self.did(self.cua.cua_text(self.keys(), text.encode()))
+        for letter in text:  # one key each, an app without a text field reads only the first of several
+            self.did(self.cua.cua_text(self.keys(), letter.encode()))
 
     insert_text = type
 

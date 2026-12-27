@@ -11,3 +11,6 @@ platform-macos = { path = "cua/libs/cua-driver/rust/crates/platform-macos" }
 
 [workspace]
 exclude = ["cua"]
+
+[profile.release]
+strip = false  # Rust's strip can leave the string table off its 8-byte boundary, and macOS then refuses the library

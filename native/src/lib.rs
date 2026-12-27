@@ -116,3 +116,21 @@ pub extern "C" fn cua_select(pid: i32, window_id: u32) -> bool {
 pub extern "C" fn cua_front(pid: i32, window_id: u32) -> bool {
     skylight::make_exact_window_key(pid, window_id)
 }
+
+/// The process that is in front now, 0 when unknown.
+#[no_mangle]
+pub extern "C" fn cua_front_app() -> i32 {
+    skylight::front_process_pid().unwrap_or(0)
+}
+
+/// Gives the keyboard to this window and leaves the order of the windows on the screen as it is.
+#[no_mangle]
+pub extern "C" fn cua_keyboard(pid: i32, window_id: u32) -> bool {
+    skylight::set_front_process_persistently(pid, window_id)
+}
+
+/// Puts this window on top of the others and leaves the keyboard where it is.
+#[no_mangle]
+pub extern "C" fn cua_raise(pid: i32, window_id: u32) -> bool {
+    platform_macos::ax::bindings::raise_exact_window_of_pid(pid, window_id)
+}
