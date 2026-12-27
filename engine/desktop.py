@@ -34,7 +34,7 @@ LIBRARY = Path(__file__).resolve().parent.parent/'native/target/release/libcuabr
 OURS = os.getpid(), os.getppid()
 BITS = dict(Shift=1, Control=2, Alt=4, Meta=8, ControlOrMeta=8)
 BUTTONS = ('left', 'right', 'middle')
-NAMES = dict(Enter='return', ArrowLeft='left', ArrowRight='right', ArrowUp='up', ArrowDown='down')
+NAMES = dict(Enter='return', Delete='forward_delete', ArrowLeft='left', ArrowRight='right', ArrowUp='up', ArrowDown='down')
 MOVE, PRESS, RELEASE, BROWSER_MOVE = range(4)
 GLIDE_S = .22  # the arrow takes this long to a new place, and a press waits for it
 LETTER_S, TEXT_S = .02, .6  # between two letters, and at most for a whole text
@@ -362,6 +362,11 @@ class Desktop:
         if phase == RELEASE:
             self.held = None
 
+    def hand_back(self, window):
+        """In front alone is not enough: until its window is the key one again, Hangul typed there falls apart into letters."""
+        self.cua.cua_keyboard(*window)
+        self.cua.cua_select(*window)
+
     def keep(self):
         """An app that opens takes the keyboard. This gives it back to the app the user works in, and leaves the new one
         on top, where the user and the model see it. The user's own click or Command key may switch apps."""
@@ -384,7 +389,7 @@ class Desktop:
                 fresh = front
                 window = window_of(self.home)
                 if window:
-                    self.cua.cua_keyboard(*window)
+                    self.hand_back(window)
                 else:
                     self.home = front
             elif fresh and (window := window_of(fresh)):
@@ -396,7 +401,7 @@ class Desktop:
                     self.cua.cua_raise(*window)
                     while front_window() != window and time.monotonic() < now+.15:
                         time.sleep(.003)
-                    self.cua.cua_keyboard(*home)
+                    self.hand_back(home)
 
     def post(self, kind, button):
         self.posted = self.acted = time.monotonic()
@@ -518,7 +523,7 @@ class Desktop:
         self.did(self.cua.cua_key(await self.keys(), NAMES.get(name, name).lower().encode(), down, self.modifiers | modifiers))
 
     async def press(self, key):
-        *modifiers, key = key.split('+')
+        *modifiers, key = key.split('+') if len(key) > 1 else [key]
         modifiers = sum(BITS[m] for m in modifiers)
         if key == 'Space' and self.modifiers | modifiers == BITS['Meta']:
             return await asyncio.to_thread(self.search)
