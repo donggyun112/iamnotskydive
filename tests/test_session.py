@@ -174,6 +174,19 @@ class Admitting(unittest.IsolatedAsyncioTestCase):
         s.admit(r, CLICK)
         self.assertFalse(s.repeated)
 
+    async def test_done_stands_against_moves_decided_on_older_screens(self):
+        done = dict(action='done', value='all there')
+        for late, action, stop in ((2, 'move', 'done'), (4, 'move', None), (2, 'click', None)):
+            s = self.s = session()
+            replies = {n: reply(s, n, frame(s, n)) for n in (2, 3, 4)}
+            s.admit(replies[late], dict(action='move', x=5, y=5, size=s.size) if action == 'move' else dict(action='click'))
+            s.owner = None
+            try:
+                s.admit(replies[3], done)
+            except Stale:
+                pass
+            self.assertEqual(s.stop, stop)
+
     async def test_done_needs_the_result_but_not_a_still_screen(self):
         s = self.s = session()
         s.admit(reply(s, 1, frame(s, 1)), CLICK)

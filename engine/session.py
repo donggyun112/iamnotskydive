@@ -76,6 +76,7 @@ class Session:
         self.saved = []           # downloaded files
         # decisions
         self.stop = None
+        self.said = []            # what the user added while the task ran
         self.owner = None         # the reply whose commands are being admitted
         self.asked = 0            # newest request
         self.newest = 0           # newest reply that had a command admitted
@@ -87,6 +88,10 @@ class Session:
 
     def ms(self, at=None):
         return round(((time.monotonic() if at is None else at)-self.started)*1000)
+
+    def hear(self, text):
+        self.said.append(dict(at_ms=self.ms(), text=text, after=self.asked))  # requests up to that one do not have it
+        self.log('said', length=len(text))
 
     def log(self, event, **data):
         if not self.trace.closed:
@@ -165,9 +170,9 @@ class Session:
                 and all(r['action'] == 'move' and r['status'] in (*ALIVE, 'superseded') for r in rows))
 
     def newer_move(self, reply, act):
-        """Whether this move was decided on a newer screen than everything admitted since its request, all moves too."""
+        """Whether this move, or done, was decided on a newer screen than everything admitted since its request, all moves."""
         since = self.history[reply.prior:]
-        if (act['action'] != 'move' or reply.count or not since
+        if (act['action'] not in ('move', 'done') or reply.count or not since
                 or not self.only_moves(self.history[reply.boundary:])):
             return False
         for i, row in enumerate(since, reply.prior):
@@ -200,7 +205,7 @@ class Session:
         self.newest = reply.n
         self.detail = False
         self.format_error = None
-        prior = len(self.history) if newer else reply.prior
+        prior = len(self.history) if newer and act['action'] == 'move' else reply.prior
         if act['action'] == 'inspect':
             if reply.n < self.looked:
                 self.refuse(reply, act, 'skipped', 'same input outstanding at capture')

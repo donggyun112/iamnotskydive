@@ -9,7 +9,8 @@ terra.py         the open connections to the model
 requests.py      asks, and hands over each command while the reply still arrives
 commands.py      the command lines the model may write
 session.py       admits commands and carries them out in order
-notes.py         memo and history commands
+notes.py         memo and history commands, also over earlier sessions
+summary.py       keeps what left the requests as a short text
 viewer.py        shows the task in a window of its own
 """
 import asyncio
@@ -17,12 +18,24 @@ import asyncio
 from .conversation import Conversation
 from .requests import Requests
 from .session import Session
+from .summary import summarize
 from .terra import Terra
 from .viewer import follow, write_replay
 
 
-async def run(page, goal, out, viewer=None):
+async def hear(s, conversation, words):
+    """What the user says while the task runs belongs to it. Once it has ended, the words are left for the next one."""
+    while True:
+        text = await words.get()
+        if s.stop:
+            return words.put_nowait(text)
+        s.hear(text)
+        conversation.save(dict(said=text, at_ms=s.said[-1]['at_ms']))
+
+
+async def run(page, goal, out, viewer=None, words=None):
     """Work on the goal until the model says it is done. Everything that happened is written to the folder `out`.
+    `words` is a queue of what the user adds meanwhile.
 
     Returns 'done', or 'blocked' when the model gets nowhere. An error of the page or the service is raised after the inputs were released and the records written."""
     s = Session(page, goal, out)
@@ -35,6 +48,9 @@ async def run(page, goal, out, viewer=None):
         await page.mouse.move(*s.cursor)
         if viewer:
             side.append(asyncio.create_task(follow(s, viewer)))
+        side.append(asyncio.create_task(summarize(s, conversation, terra)))
+        if words:
+            side.append(asyncio.create_task(hear(s, conversation, words)))
         watching, working = asyncio.create_task(s.observe()), asyncio.create_task(s.execute())
         deciding = asyncio.create_task(Requests(s, conversation, terra).run())
         side += [watching, working, deciding]
@@ -56,8 +72,7 @@ async def run(page, goal, out, viewer=None):
             task.cancel()
         await asyncio.gather(*side, return_exceptions=True)
         try:
-            await terra.close()
-            await s.release()
+            await asyncio.gather(s.release(), terra.close())
             await page.screenshot(path=s.out/'end.jpg')
         finally:
             s.log('end', status=status)

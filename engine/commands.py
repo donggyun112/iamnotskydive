@@ -34,9 +34,12 @@ def request(op, value):
         if not re.fullmatch(r'[\w.-]{1,64}', name) or len(text) > 2048 or bool(text) != (verb != 'read'):
             raise ValueError('expected memo read NAME or memo write/append NAME TEXT')
         return dict(action=op, verb=verb, name=name, text=text)
-    if ((op, verb) in (('memo', 'list'), ('history', 'items')) and not arg
-            or verb == 'search' and 0 < len(arg) <= 256
-            or op == 'history' and verb == 'item' and re.fullmatch('[0-9]{1,15}', arg)):
+    if op == 'history' and verb in ('items', 'item'):  # each session has one window
+        match = re.fullmatch(r'(?:session([0-9]{1,6}))?(?:(?:^|[ /])window0)?(?:(?:^|[ /])(?:item)?([0-9]{1,15}))?(?: text)?', arg)
+        if match and bool(match[2]) == (verb == 'item'):
+            return dict(action=op, verb=verb, text=match[2] or '', **(dict(session=int(match[1])) if match[1] else {}))
+    if ((op, verb) in (('memo', 'list'), ('history', 'windows')) and not arg
+            or verb == 'search' and 0 < len(arg) <= 256):
         return dict(action=op, verb=verb, text=arg)
     raise ValueError('invalid memo or history request')
 
@@ -99,7 +102,7 @@ class Lines:
         self.pending = ''
         self.count = 0
         self.last = None
-        self.plan = False
+        self.notes = set()  # of plan and screen, one line each. They stay in the reply, which later requests contain
         self.over = False  # nothing may follow
         self.line = None
 
@@ -115,25 +118,26 @@ class Lines:
             self.line = line
             op, _, value = line.partition(' ')
             if op in ('memo', 'history'):
-                if self.count or self.plan:
+                if self.count or self.notes:
                     raise ValueError('task lookup or update must stand alone')
                 self.last = request(op, value)
                 self.over = True
             elif op == 'done' or line == 'wait':
                 if self.count:
                     raise ValueError('status cannot follow actions')
-                if line == 'wait' and self.plan:
+                if line == 'wait' and self.notes:
                     raise ValueError('wait must stand alone')
                 if line == 'done':
                     raise ValueError('expected wait or done EVIDENCE')
                 if op == 'done':
                     self.last = dict(action='done', value=value)
                 self.over = True
-            elif op in ('plan', 'plan:') and value:
-                if self.plan:
-                    raise ValueError('use only one plan line')
-                self.plan = True  # stays in the reply, which later requests contain
-                self.over = bool(self.count)
+            elif op.rstrip(':') in ('plan', 'screen') and value:
+                if op.rstrip(':') in self.notes:
+                    raise ValueError('use only one plan line and one screen line')
+                self.notes.add(op.rstrip(':'))
+            elif self.count and self.notes:
+                raise ValueError('unexpected extra line')
             else:
                 act = command(line, self.size)
                 self.count += 1

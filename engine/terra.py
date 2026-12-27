@@ -15,6 +15,7 @@ from .pace import LANES
 
 URL = 'wss://api.openai.com/v1/responses'
 MODEL = 'gpt-6.1-terra'
+SIDE = LANES         # the lane beside those of the work, for summaries
 SILENCE = 20         # seconds without any event before a reply counts as lost
 THINKING = 180       # the same while the first request thinks
 ENDED = ('response.completed', 'response.failed', 'response.incomplete', 'response.cancelled', 'error')
@@ -71,7 +72,7 @@ async def codex_lanes(project):
     process = await asyncio.create_subprocess_exec(
         'node', str(Path(__file__).with_name('codex_bridge.mjs')), project,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, limit=16_000_000)
-    lanes = [CodexLane(process, i) for i in range(LANES)]
+    lanes = [CodexLane(process, i) for i in range(LANES+1)]
 
     async def route():
         try:
@@ -87,8 +88,8 @@ async def codex_lanes(project):
 
 async def api_lanes():
     headers = {'Authorization': 'Bearer '+api_key()}
-    found = await asyncio.gather(*(connect(URL, additional_headers=headers, compression=None, open_timeout=12,
-                                           max_size=16_000_000) for _ in range(LANES)), return_exceptions=True)
+    found = await asyncio.gather(*(connect(URL, additional_headers=headers, compression=None, open_timeout=12, close_timeout=.3,
+                                           max_size=16_000_000) for _ in range(LANES+1)), return_exceptions=True)
     failed = [x for x in found if isinstance(x, BaseException)]
     if failed:
         for lane in found:
@@ -126,19 +127,20 @@ class Terra:
                              cached=(usage.get('input_tokens_details') or {}).get('cached_tokens'),
                              output=usage.get('output_tokens'))
                     del self.replies[i]
-                    self.idle.insert(len(self.idle) if event['type'] == 'response.completed' else 0, i)
+                    if i != SIDE:
+                        self.idle.insert(len(self.idle) if event['type'] == 'response.completed' else 0, i)
                     self.freed.set()
         finally:
             if i in self.replies:
                 self.replies[i][1].put_nowait(None)
 
-    async def reply(self, messages, number):
+    async def reply(self, messages, number, side=False):
         """Yields the text as it arrives. Ends only when the reply is complete."""
-        while not self.idle:
+        while not side and not self.idle:
             self.freed.clear()
             await asyncio.wait_for(self.freed.wait(), SILENCE)
-        i = self.idle.pop()
-        if self.readers[i].done():
+        i = SIDE if side else self.idle.pop()
+        if self.readers[i].done() or i in self.replies:
             raise RuntimeError('connection closed')
         events = asyncio.Queue()
         self.replies[i] = number, events
@@ -160,7 +162,6 @@ class Terra:
                 raise RuntimeError('the service did not complete the reply')
 
     async def close(self):
-        for lane in self.lanes:
-            await lane.close()
+        await asyncio.gather(*(lane.close() for lane in self.lanes))  # the service takes 2 s to answer each
         await asyncio.gather(*self.readers, return_exceptions=True)
 

@@ -1,4 +1,5 @@
-"""A small field that floats over the screen. Enter starts the goal in a process of its own, the button stops it."""
+"""A small field that floats over the screen. Enter starts the goal in a process of its own, the button stops it.
+What is entered meanwhile goes to the work under way."""
 import os
 import signal
 import subprocess
@@ -80,19 +81,32 @@ class Bar(NSObject):
     def show_(self, hint):
         working = bool(self.work)
         self.field.setPlaceholderString_(hint)
-        self.field.setEditable_(not working)
         self.button.setImage_(symbol('stop.fill' if working else 'mic'))
         self.button.setToolTip_('Stop' if working else 'Dictate')
 
     def start_(self, sender):
-        goal = self.field.stringValue().strip()
-        if not goal or self.work:
-            return
-        self.stopping = False
-        self.work = subprocess.Popen([*self.command, '--', goal], start_new_session=True)  # Ctrl+C reaches it through stop
-        self.show_(HINT)
+        words = ' '.join(self.field.stringValue().split())
+        if not words or self.stopping:
+            return  # while it stops, the words stay in the field
+        if not self.tell(words):
+            self.work = subprocess.Popen([*self.command, '--', words], start_new_session=True,  # Ctrl+C reaches it through stop
+                                         stdin=subprocess.PIPE, text=True, encoding='utf-8')
+        self.field.setStringValue_('')
+        self.show_(words)
         self.panel.orderOut_(None)  # gives the keyboard back
         self.panel.orderFrontRegardless()
+
+    @objc.python_method
+    def tell(self, words):
+        """Whether the work under way took them."""
+        if not self.work or self.work.poll() is not None:
+            return False
+        try:
+            self.work.stdin.write(words+'\n')
+            self.work.stdin.flush()
+            return True
+        except BrokenPipeError:
+            return False
 
     def press_(self, sender):
         if self.work:
@@ -110,8 +124,7 @@ class Bar(NSObject):
     def look_(self, timer):
         if self.work and self.work.poll() is not None:
             hint = 'Stopped' if self.stopping else {0: 'Done', 2: 'Blocked'}.get(self.work.returncode, 'Not finished')
-            self.work = None
-            self.field.setStringValue_('')
+            self.work, self.stopping = None, False
             self.show_(hint)
         if self.leaving and not self.work:
             NSApplication.sharedApplication().terminate_(None)

@@ -46,6 +46,7 @@ def facts(s, reply, answer):
                   current_utc=datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
                   browser_capture_rtt_ms=frame.rtt_ms, task_result=answer, previous_format_error=s.format_error,
                   saved_files=s.saved[:])
+    result['user_messages'] = [{k: m[k] for k in ('at_ms', 'text')} for m in s.said]
     result = {k: v for k, v in result.items() if v not in (None, [])}
     result['latest'] = dict(screen=frame.view, held_modifiers=frame.modifiers)
     rows = s.history[max(0, frame.finished-RECENT):]
@@ -121,6 +122,10 @@ def has_plan(message):
     return message['role'] == 'assistant' and any(line.startswith('plan') for line in message['content'].splitlines())
 
 
+def has_summary(message):
+    return message['role'] == 'user' and 'summary' in json.loads(message['content'][0]['text'])
+
+
 def capture_ms(message):
     return json.loads(message['content'][0]['text'])['capture_ms']
 
@@ -132,7 +137,8 @@ def place(message, why=None):
     turn = state['observation_turn']
     return dict(role='user', content=[text(encode(dict(
         observation_turn=turn, capture_ms=state['capture_ms'],
-        screen=why or f'no longer shown, history item {turn} shows it again')))])
+        screen=why or f'no longer shown, history item {turn} shows it again',
+        **{k: state[k] for k in ('summary',) if k in state})))])
 
 
 def tidy(message, same, empty):
@@ -143,7 +149,7 @@ def tidy(message, same, empty):
     parts = message['content']
     turn = json.loads(parts[0]['text'])['observation_turn']
     if screens(message) == 1 and turn in empty:
-        return None
+        return place(message) if has_summary(message) else None
     if screens(message) == 1 and turn in same:
         return place(message, 'the same as the next one')
     return dict(role='user', content=parts[:max(k for k, p in enumerate(parts) if p['type'] == 'input_image')+1])
@@ -171,6 +177,8 @@ def fit(events, limit, same=(), empty=()):
             old[k] = place(m)
             total += tokens(old[k])-tokens(m)
     plan = next((m for m in reversed(old) if has_plan(m)), None)  # the newest plan stays
+    # So does the newest summary.
+    summary = None if any(map(has_summary, new)) else next((m for m in reversed(old) if has_summary(m)), None)
     said, own = 0, set()
     for m in reversed(old):
         said += tokens(m) if m['role'] == 'assistant' else 0
@@ -187,6 +195,8 @@ def fit(events, limit, same=(), empty=()):
     old = kept+old
     if plan and not any(m is plan for m in old):
         old.insert(0, plan)
+    if summary and not any(m is summary for m in old):
+        old.insert(0, place(summary))
     return old+new
 
 
@@ -199,6 +209,9 @@ class Conversation:
         self.empty = set()  # requests answered with nothing
         self.same = set()   # requests whose screen the next one showed again
         self.latest = None  # the newest screen sent
+        self.summary = None  # of the turns up to `through`, see summary.py
+        self.through = 0
+        self.untold = False  # no request has that summary yet
         self.save(dict(goal=goal, system=SYSTEM['content']))
 
     def save(self, row):
@@ -215,6 +228,8 @@ class Conversation:
         state = facts(s, reply, answer)
         said = instruction(s, state, reply.closer)
         state['observation_turn'] = reply.n
+        if self.untold:
+            state['summary'], self.untold = dict(through_turn=self.through, text=self.summary), False
         if self.unseen:
             state['preceding_assistant_replies_to_turns'] = self.unseen
             self.unseen = []
@@ -232,6 +247,15 @@ class Conversation:
         self.latest = jpg
         self.events = fit([*self.events, dict(role='user', content=content)], limit, self.same, self.empty)
         return [SYSTEM, *self.events]
+
+    def left(self):
+        """The turns whose screens are not in the requests any more and not in the summary yet."""
+        shown = [json.loads(m['content'][0]['text'])['observation_turn'] for m in self.events if screens(m)]
+        return sorted((t for t in self.turns if self.through < t['number'] < min(shown, default=0)), key=lambda t: t['number'])
+
+    def summarized(self, summary, through):
+        self.summary, self.through, self.untold = summary, through, True
+        self.save(dict(summary=summary, through=through))
 
     def answered(self, reply):
         if reply.text:

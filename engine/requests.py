@@ -27,6 +27,7 @@ class Reply:
     ahead: bool = False   # it moved before those results were seen
     acted: bool = False   # it had a command, a note or an end
     planned: bool = False
+    looked: bool = False  # it described the screen
     text: str = ''
     request: list = field(default_factory=list)
     format_error: str = None
@@ -40,6 +41,7 @@ class Requests:
         self.answer = None    # to a memo or history line, for the next request
         self.stalled = False  # the last reply never came
         self.stuck = 0        # see STUCK
+        self.told = 0         # how many of the user's messages the requests have
 
     async def run(self):
         """Ask again and again until the task has ended. Never waits for a command to be carried out."""
@@ -74,9 +76,10 @@ class Requests:
                 gap = pace.interval()
                 # The model chose this pause itself.
                 paused = any(r['action'] == 'wait' for r in s.history[s.finished:])
-                free = len(active) < (LANES if pace.tracking else 1) and (not pace.tracking or s.detail or time.monotonic() >= sent+gap)
+                said = len(s.said) > self.told  # goes out at once, whatever is under way
+                free = len(active) < (LANES if pace.tracking or said else 1) and (not pace.tracking or s.detail or time.monotonic() >= sent+gap)
                 frame = None
-                if free and not paused and (s.detail or not pace.resting(asked_at)):
+                if free and (said or not paused) and (s.detail or said or not pace.resting(asked_at)):
                     frame = self.next_frame(last)
                 # The next screen is closer than this one is old. Sending this one only adds delay.
                 if pace.tracking and frame and not s.detail and time.monotonic() > came+.02:
@@ -115,6 +118,8 @@ class Requests:
                       unseen=self.pace.tracking and frame.finished < len(s.history))
         if s.detail:
             s.detail, s.looked = False, reply.n
+        if len(s.said) > self.told:
+            self.told, self.stuck = len(s.said), 0
         answer, self.answer = self.answer, None
         self.pace.delay_ms = s.input_delay()
         return reply, self.conversation.ask(s, reply, answer, self.pace.input_limit()), answer
@@ -141,7 +146,7 @@ class Requests:
             self.pace.replied(reply.acted)
         self.conversation.answered(reply)
         s.log('reply', reply=reply.n, commands=reply.count, error=reply.format_error)
-        self.stuck = 0 if reply.count else self.stuck+bool(reply.text)
+        self.stuck = 0 if reply.count or reply.looked else self.stuck+bool(reply.text)
         if self.stuck >= STUCK and not s.stop:
             s.stop = 'blocked'
             s.log('blocked', reply=reply.n, last=reply.text[:200])
@@ -172,9 +177,10 @@ class Requests:
                     raise
                 reply.last = act['action']
                 reply.acted = True
-            reply.planned = lines.plan and not reply.acted and not lines.last
+            reply.planned = lines.notes == {'plan'} and not reply.acted and not lines.last
+            reply.looked = 'screen' in lines.notes
             if lines.last:
-                self.end(reply, lines.last)
+                await self.end(reply, lines.last)
         except Refused as error:
             s.log('reply_ended', reply=reply.n, reason=str(error))
         except ValueError as error:
@@ -210,15 +216,18 @@ class Requests:
         if act['action'] not in ('move', 'click', 'drag', 'inspect'):
             raise Refused('wait for observed input results before non-pointer actions')
 
-    def end(self, reply, act):
+    async def end(self, reply, act):
         """done, memo and history only count once the reply is complete."""
         s = self.s
         if act['action'] == 'done':
             if reply.unseen:
                 raise Refused('completion needs a post-input observation')
+            if s.said and reply.n <= s.said[-1]['after']:
+                raise Refused('the user has said something since')
             s.admit(reply, act)
         else:
             if s.stop or reply.n < max(s.newest, self.newest) or self.answer is not None:
                 raise Refused('newer turn already accepted')
-            self.answer = look_up(s.out, self.conversation.turns, s.goal, act)
+            # A past session is a large file, and the screen is watched meanwhile.
+            self.answer = await asyncio.to_thread(look_up, s.out, self.conversation.turns[:], s.goal, act)
         reply.acted = True

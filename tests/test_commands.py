@@ -22,6 +22,14 @@ class Commands(unittest.TestCase):
             ('move', None), ('drag', 'left'), ('drag', 'right'), ('release', None), ('hold', 'Shift'), ('key', 'Enter'),
             ('text', 'a b'), ('scroll', -800), ('sleep', 32), ('sleep', 12.5), ('wait', 2500), ('inspect', None)])
 
+    def test_the_screen_is_described_after_the_commands(self):
+        acts, lines = read('move1,2\nclick\nplan search first\nscreen A list, Play at (1,2)\n')
+        self.assertEqual(([a['action'] for a in acts], lines.notes), (['move', 'click'], {'plan', 'screen'}))
+        self.assertEqual(read('screen It plays\n')[1].notes, {'screen'})
+        for text in ('click\nscreen A list\nclick\n', 'screen a\nscreen b\n', 'screen\n', 'screen a\nhistory items\n'):
+            with self.assertRaises(ValueError):
+                read(text)
+
     def test_one_character(self):
         self.assertEqual([(a['action'], a['value']) for a in read('hold Meta\npress r\nrelease\npress A\nhold w\nkey pagedown\n')[0] if 'value' in a],
                          [('hold', 'Meta'), ('key', 'r'), ('key', 'A'), ('hold', 'w'), ('key', 'PageDown')])
@@ -42,7 +50,7 @@ class Commands(unittest.TestCase):
             with self.subTest(text), self.assertRaises(ValueError):
                 read(text)
         acts, lines = read('plan first\nclick\n')
-        self.assertTrue(acts and lines.plan)
+        self.assertTrue(acts and lines.notes == {'plan'})
         self.assertEqual(read('plan a\ndone it shows 10\n')[1].last, dict(action='done', value='it shows 10'))
         self.assertEqual(read('history item 3\n')[1].last, dict(action='history', verb='item', text='3'))
         self.assertEqual(read('memo write a b c\n')[1].last, dict(action='memo', verb='write', name='a', text='b c'))

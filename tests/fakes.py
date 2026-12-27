@@ -50,8 +50,13 @@ class Page:
         self.picture = BLANK
         self.mouse, self.keyboard = Device(self, 'mouse'), Device(self, 'keyboard')
 
-    async def screenshot(self, **_):
+    def on(self, event, handler):
+        pass
+
+    async def screenshot(self, path=None, **_):
         await asyncio.sleep(.005)
+        if path:
+            Path(path).write_bytes(self.picture)
         return self.picture
 
     async def evaluate(self, _):
