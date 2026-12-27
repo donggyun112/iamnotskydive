@@ -51,6 +51,14 @@ def data_url(jpg):
     return 'data:image/jpeg;base64,'+base64.b64encode(jpg).decode()
 
 
+def difference(one, other):
+    """Changed pixels between two pictures the model got."""
+    one, other = decode(one), decode(other)
+    if one.shape != other.shape:
+        return one.size
+    return cv.countNonZero(cv.threshold(cv.cvtColor(cv.absdiff(one, other), cv.COLOR_BGR2GRAY), VISIBLE, 255, cv.THRESH_BINARY)[1])
+
+
 def only_pointer(mask, before, start, end):
     """A small change around the places of a pointer that moved with no button down."""
     if not before or not (start['running'] or end['running']) or start['finished'] != end['finished']:

@@ -25,7 +25,8 @@ class Requests(unittest.TestCase):
         self.assertIn('first screen of the task', self.ask(1)[-1]['content'][-1]['text'])
         self.assertNotIn('first screen of the task', self.ask(2)[-1]['content'][-1]['text'])
 
-    def test_grows_only_at_the_end_until_it_is_full(self):
+    @mock.patch('engine.conversation.difference', return_value=10**6)  # every screen is a new picture
+    def test_grows_only_at_the_end_until_it_is_full(self, _):
         before = self.ask(1, 'click\n')
         shrunk = 0
         for n in range(2, 60):
@@ -37,14 +38,16 @@ class Requests(unittest.TestCase):
             before = now
         self.assertIn(shrunk, range(2, 8))
 
-    def test_the_newest_two_screens_and_the_plan_stay(self):
+    @mock.patch('engine.conversation.difference', return_value=10**6)  # every screen is a new picture
+    def test_the_newest_two_screens_and_the_plan_stay(self, _):
         self.ask(1, 'click\nplan roof, then door\n')
         for n in range(2, 9):
             messages = self.ask(n, 'click\n', limit=4_000)
         self.assertEqual(messages[1]['content'], 'click\nplan roof, then door\n')
         self.assertEqual(sum(p['type'] == 'input_image' for m in messages[2:] if m['role'] == 'user' for p in m['content']), 2)
 
-    def test_a_line_keeps_the_place_of_an_old_screen(self):
+    @mock.patch('engine.conversation.difference', return_value=10**6)  # every screen is a new picture
+    def test_a_line_keeps_the_place_of_an_old_screen(self, _):
         for n in range(1, 30):
             messages = self.ask(n, 'click\n')
         lines = [json.loads(m['content'][0]['text']) for m in messages if m['role'] == 'user' and len(m['content']) == 1]
@@ -68,6 +71,34 @@ class Requests(unittest.TestCase):
         self.assertEqual(told['command_results'], [dict(command='drag', status='unconfirmed no', start_ms=5),
                                                    dict(command='release', status='superseded')])
         self.assertEqual((told['pending_at_capture'], told['pending_now']), (1, 1))
+
+    def screens(self, messages):
+        """Turns whose screen is in the request."""
+        return [json.loads(m['content'][0]['text'])['observation_turn'] for m in messages
+                if m['role'] == 'user' and any(p['type'] == 'input_image' for p in m['content'])]
+
+    def test_screens_of_the_last_30_seconds_stay(self):
+        """One request every 2 seconds, each with a new picture."""
+        cuts, before = 0, []
+        for n in range(1, 61):
+            with mock.patch('engine.conversation.difference', return_value=10**6), mock.patch.object(self.s, 'ms', side_effect=lambda at=None: n*2000):
+                now = self.ask(n, 'click\n', limit=30_000)
+            self.assertLessEqual(sum(map(tokens, now)), 30_000)
+            self.assertLessEqual(self.screens(now)[0], max(1, n-15))
+            cuts += now[:len(before)] != before
+            before = now
+        self.assertIn(cuts, range(1, 12))
+
+    def test_a_cut_takes_the_repeats(self):
+        """Turn 2 shows the same as turn 3, turn 4 was answered with nothing. Before the cut both are left alone."""
+        for n, answer in enumerate(('click\n', 'click\n', 'click\n', '', 'click\n', 'click\n'), 1):
+            with mock.patch('engine.conversation.difference', return_value=0 if n == 3 else 10**6):
+                messages = self.ask(n, answer)
+        self.assertEqual(self.screens(messages), [1, 2, 3, 4, 5, 6])
+        with mock.patch('engine.conversation.difference', return_value=10**6):
+            messages = self.ask(7, limit=sum(map(tokens, messages)))
+        self.assertEqual(self.screens(messages), [1, 3, 5, 6, 7])
+        self.assertEqual([len(m['content']) for m in messages if m['role'] == 'user'], [2, 1, 2, 2, 3, 3])
 
     def test_history_and_notes(self):
         for n in range(1, 11):

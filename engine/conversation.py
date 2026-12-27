@@ -13,10 +13,12 @@ from pathlib import Path
 from PIL import Image
 
 from .commands import FORMAT
-from .screen import data_url
+from .screen import MAJOR, data_url, difference
 
 SYSTEM = dict(role='system', content=(Path(__file__).parent/'prompt.txt').read_text(encoding='utf-8'))
 RECENT = 12  # ended commands a request reports
+KEEP = 30    # seconds a screen stays in the requests, where their size allows it
+ROOM = .8    # the share of the limit a cut leaves at the most
 
 # Only with the first screen of a task. The thinking itself is not seen again, the line it leaves is.
 PLAN_FIRST = """This is the first screen of the task. Work out how to reach the whole goal before you act.
@@ -118,35 +120,57 @@ def has_plan(message):
     return message['role'] == 'assistant' and any(line.startswith('plan') for line in message['content'].splitlines())
 
 
-def place(message):
+def capture_ms(message):
+    return json.loads(message['content'][0]['text'])['capture_ms']
+
+
+def place(message, why=None):
     """What stays of an observation whose screen left the request. The hint is here, not in the system prompt:
     one more line there made every first text about 180 ms later (28 paired requests)."""
     state = json.loads(message['content'][0]['text'])
     turn = state['observation_turn']
     return dict(role='user', content=[text(encode(dict(
         observation_turn=turn, capture_ms=state['capture_ms'],
-        screen=f'no longer shown, history item {turn} shows it again')))])
+        screen=why or f'no longer shown, history item {turn} shows it again')))])
 
 
-def fit(events, limit):
+def tidy(message, same, empty):
+    """An older observation without what only the newest one needs: the sentences after its screen, the screen if the
+    next one shows the same, all of it if it was answered with nothing."""
+    if message['role'] != 'user' or not screens(message):
+        return message
+    parts = message['content']
+    turn = json.loads(parts[0]['text'])['observation_turn']
+    if screens(message) == 1 and turn in empty:
+        return None
+    if screens(message) == 1 and turn in same:
+        return place(message, 'the same as the next one')
+    return dict(role='user', content=parts[:max(k for k, p in enumerate(parts) if p['type'] == 'input_image')+1])
+
+
+def fit(events, limit, same=(), empty=()):
     """Keep one request within limit tokens. The newest two observations always stay.
 
-    Over the limit it comes down to half at once: in between only the end grows, so the beginning stays cached.
-    Oldest first, screens leave a line in their place. If that is not enough, the oldest lines and replies leave too."""
+    Until the limit nothing that was sent is touched: any change, even near the end, costs the cache a whole screen.
+    Then one cut does everything at once: repeats leave, then screens older than KEEP, then the oldest lines and
+    replies. Where even KEEP does not fit, it goes down to half, oldest first."""
     total = tokens(SYSTEM)+sum(map(tokens, events))
     if total <= limit:
         return events
     seen = [k for k, m in enumerate(events) if m['role'] == 'user']
     first = seen[-1 if screens(events[seen[-1]]) > 1 else -2:][0]  # a recalled screen takes the place of the older one
-    old, new = events[:first], events[first:]
+    old, new = [m for m in (tidy(m, same, empty) for m in events[:first]) if m], events[first:]
+    since = capture_ms(events[seen[-1]])-KEEP*1000
+    base = tokens(SYSTEM)+sum(map(tokens, new))
+    fits = base+sum(tokens(m) for m in old if screens(m) and capture_ms(m) >= since) <= limit*ROOM
+    goal = limit*ROOM if fits else limit//2
+    total = base+sum(map(tokens, old))
     for k, m in enumerate(old):
-        if total <= limit//2:
-            break
-        if screens(m):
+        if screens(m) and (capture_ms(m) < since if fits else total > goal):
             old[k] = place(m)
             total += tokens(old[k])-tokens(m)
     plan = next((m for m in reversed(old) if has_plan(m)), None)  # the newest plan stays
-    while old and total > limit//2:
+    while old and total > goal and not (fits and screens(old[0])):
         total -= tokens(old.pop(0))
     if plan and not any(m is plan for m in old):
         old.insert(0, plan)
@@ -159,6 +183,9 @@ class Conversation:
         self.events = []   # what requests contain, in the order it happened
         self.unseen = []   # replies that ended since the last request
         self.turns = []    # every exchange in full, for history
+        self.empty = set()  # requests answered with nothing
+        self.same = set()   # requests whose screen the next one showed again
+        self.latest = None  # the newest screen sent
         self.save(dict(goal=goal, system=SYSTEM['content']))
 
     def save(self, row):
@@ -187,13 +214,18 @@ class Conversation:
         if reply.n == 1:
             content.append(text(PLAN_FIRST))
         reply.request = content
-        self.events = fit([*self.events, dict(role='user', content=content)], limit)
+        if self.latest and difference(self.latest, jpg) < MAJOR:
+            self.same.add(reply.n-1)
+        self.latest = jpg
+        self.events = fit([*self.events, dict(role='user', content=content)], limit, self.same, self.empty)
         return [SYSTEM, *self.events]
 
     def answered(self, reply):
         if reply.text:
             self.events.append(dict(role='assistant', content=reply.text))
             self.unseen.append(reply.n)
+        else:
+            self.empty.add(reply.n)
         turn = dict(number=reply.n, frame=reply.frame.n, request=reply.request, reply=reply.text)
         self.turns.append(turn)
         self.save(turn)
