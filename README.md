@@ -7,7 +7,7 @@
 <table>
   <tr>
     <td><img src="docs/breakout.webp" alt="벽돌깨기에서 공을 연속으로 받아내는 장면"></td>
-    <td><img src="docs/pong.webp" alt="핑퐁에서 공이 떨어질 자리에 미리 가서 기다리는 장면"></td>
+    <td><img src="docs/square.webp" alt="사각형을 누를 때마다 새 자리에 나타나는 사각형을 따라가 누르는 장면"></td>
     <td><img src="docs/sudoku.webp" alt="스도쿠의 빈칸을 채우는 장면"></td>
   </tr>
 </table>
