@@ -24,6 +24,7 @@ async def open_viewer(playwright):
 async def follow(s, page):
     """Show new frames and pointer positions until the window is closed."""
     shown = last = 0
+    await page.evaluate('args=>size(...args)', list(s.size))
     while not page.is_closed():
         if not s.frames or s.frames[-1].n == last:
             await asyncio.sleep(.025)
@@ -40,5 +41,5 @@ def write_replay(s, turns):
     frames = [[json.loads(t['request'][0]['text'])['capture_ms'],
                [p['image_url'] for p in t['request'] if p['type'] == 'input_image'][-1]] for t in turns]
     frames.sort(key=lambda f: f[0])
-    data = json.dumps(dict(events=s.track, frames=frames, total=s.ms()+500)).replace('</', '<\\/')
+    data = json.dumps(dict(size=s.size, events=s.track, frames=frames, total=s.ms()+500)).replace('</', '<\\/')
     (s.out/'replay.html').write_text(PAGE.read_text(encoding='utf-8')+f'<script>replay({data})</script>', encoding='utf-8')
