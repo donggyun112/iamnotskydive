@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 244" width="960" height="244" role="img" aria-labelledby="observation-execution-title observation-execution-desc" data-unit="ms" data-grid-tolerance="4" id="observation-execution-root">
+  <title id="observation-execution-title">Observation and execution over 600 ms</title>
+  <desc id="observation-execution-desc">In a drawing session, five frames became available during the first mouse drag and four during the second.</desc>
+  <defs>
+      <style>#observation-execution-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#observation-execution-root .diagram-container { overflow-x: visible; }
+}</style>
+  </defs>
+  <rect width="960" height="244" rx="8" fill="#f5f5f5"/>
+  <g font-family="Geist, system-ui, Helvetica, Arial, sans-serif" fill="#2d3142">
+    <g fill="#4f5d75" font-size="17" font-weight="500">
+      <text x="28" y="38">Time (ms)</text>
+      <g text-anchor="middle" font-family="Geist Mono, Menlo, monospace">
+        <text x="200" y="38">0</text>
+        <text x="320" y="38">100</text>
+        <text x="440" y="38">200</text>
+        <text x="560" y="38">300</text>
+        <text x="680" y="38">400</text>
+        <text x="800" y="38">500</text>
+        <text x="920" y="38">600</text>
+      </g>
+    </g>
+    <path d="M200 56H920" stroke="#4f5d75" stroke-width="1.5"/>
+    <path d="M200 56V224 M320 56V224 M440 56V224 M560 56V224 M680 56V224 M800 56V224 M920 56V224" stroke="#2d3142" stroke-opacity=".13"/>
+    <g font-size="21" font-weight="600">
+      <text x="28" y="103">Observation</text>
+      <text x="28" y="187">Execution</text>
+    </g>
+    <g fill="#4f5d75" font-size="16">
+      <text x="28" y="126">Frames ready</text>
+      <text x="28" y="210">Mouse drags</text>
+    </g>
+    <path d="M200 108H920 M200 192H920" stroke="#bfc0c0" stroke-width="2"/>
+    <path d="M304 120V164 M368 120V164 M428 120V164 M488 120V164 M548 120V164 M608 120V164 M668 120V164 M728 120V164 M788 120V164" stroke="#4f5d75" stroke-dasharray="3 4" stroke-width="1.5" stroke-opacity=".65"/>
+    <g fill="#2d3142">
+      <circle cx="224" cy="108" r="7" data-ms="21"/>
+      <circle cx="304" cy="108" r="7" data-ms="88"/>
+      <circle cx="368" cy="108" r="7" data-ms="140"/>
+      <circle cx="428" cy="108" r="7" data-ms="190"/>
+      <circle cx="488" cy="108" r="7" data-ms="241"/>
+      <circle cx="548" cy="108" r="7" data-ms="291"/>
+      <circle cx="608" cy="108" r="7" data-ms="340"/>
+      <circle cx="668" cy="108" r="7" data-ms="390"/>
+      <circle cx="728" cy="108" r="7" data-ms="441"/>
+      <circle cx="788" cy="108" r="7" data-ms="491"/>
+      <circle cx="848" cy="108" r="7" data-ms="539"/>
+      <circle cx="908" cy="108" r="7" data-ms="589"/>
+    </g>
+    <g fill="#bf4520">
+      <rect x="296" y="168" width="264" height="48" rx="6" data-start-ms="79" data-end-ms="301"/>
+      <rect x="596" y="168" width="224" height="48" rx="6" data-start-ms="329" data-end-ms="517"/>
+    </g>
+    <g fill="#fff" font-size="19" font-weight="600" text-anchor="middle">
+      <text x="428" y="199">Drag 1</text>
+      <text x="708" y="199">Drag 2</text>
+    </g>
+  </g>
+</svg>
