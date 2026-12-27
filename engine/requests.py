@@ -41,6 +41,7 @@ class Requests:
         self.answer = None    # to a memo or history line, for the next request
         self.stalled = False  # the last reply never came
         self.stuck = 0        # see STUCK
+        self.lookups = set()  # in the history since the last input. Only one asked for again gets nowhere
         self.told = 0         # how many of the user's messages the requests have
 
     async def run(self):
@@ -147,7 +148,11 @@ class Requests:
             self.pace.replied(reply.acted)
         self.conversation.answered(reply)
         s.log('reply', reply=reply.n, commands=reply.count, error=reply.format_error)
-        self.stuck = 0 if reply.count or reply.looked else self.stuck+bool(reply.text)
+        if reply.count:
+            self.lookups.clear()
+        new = reply.text.startswith('history') and reply.text not in self.lookups
+        self.lookups.add(reply.text)
+        self.stuck = 0 if reply.count or reply.looked else self.stuck+(bool(reply.text) and not new)
         if self.stuck >= STUCK and not s.stop:
             s.stop = 'blocked'
             s.log('blocked', reply=reply.n, last=reply.text[:200])

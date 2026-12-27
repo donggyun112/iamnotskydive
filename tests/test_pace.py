@@ -22,6 +22,12 @@ class Tracking(unittest.TestCase):
         self.assertTrue(play([50]*12+[0]*15).tracking)
         self.assertFalse(play([50]*12+[0]*25).tracking)
 
+    def test_things_that_appear_one_by_one_are_not_motion_for_long(self):
+        one_by_one = ([50]*4+[0]*14)*3
+        self.assertTrue(play([50]*12+one_by_one[:30]).tracking)
+        self.assertFalse(play([50]*12+one_by_one).tracking)
+        self.assertTrue(play([50]*12+([50]*3+[0]*2)*20).tracking)
+
     def test_still_and_blinking_screens(self):
         self.assertFalse(play([0]*60).tracking)
         self.assertFalse(play(([50]+[0]*9)*6).tracking)

@@ -69,6 +69,17 @@ class Replies(unittest.IsolatedAsyncioTestCase):
                 await self.r.one(reply(self.s, self.s.asked), [], None)
             self.assertEqual(self.s.stop, stop)
 
+    async def test_looking_through_the_history_is_not_stuck_until_it_repeats(self):
+        class Looking(Terra):
+            async def reply(self, messages, number):
+                yield f'history item {item}\n'
+        self.r.terra = Looking()
+        for items, stop in ((range(1, 41), None), ([7]*19, None), ([7], 'blocked')):
+            for item in items:
+                self.s.asked += 1
+                await self.r.one(reply(self.s, self.s.asked), [], None)
+            self.assertEqual(self.s.stop, stop)
+
     async def test_a_plan_alone_is_noticed(self):
         one, two = reply(self.s), reply(self.s, 2)
         await answer(self.r, one, 'plan paint the roof\n')

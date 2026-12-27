@@ -19,6 +19,8 @@ MOST = 30_000           # input tokens of one request, however long the task
 SETTLE = .2             # seconds a finished input may still be changing the screen
 MOVING = .5             # this much uninterrupted change starts tracking
 STILL = 1               # this much stillness ends it
+CALM = 2                # so does this much time in which less than CHANGING of the captures changed: things that appear
+CHANGING = .4           # one by one never leave a whole second still. In recorded games it was never less during play
 STEP = .15              # ask again each time the fastest thing has crossed this much of the screen
 REST = .1               # seconds without a change of the scene until its new state is there to see
 RECHECK = 2             # look again after this even without a change
@@ -55,7 +57,12 @@ class Pace:
             own = own_effect(s, frame)
             self.notice(frame, own)
             if self.tracking:
-                if frame.at-self.changed_at >= STILL:
+                self.window.append((frame.at, changed))
+                calm = frame.at-self.window[0][0] >= CALM
+                while frame.at-self.window[0][0] > CALM:
+                    self.window.popleft()
+                if (frame.at-self.changed_at >= STILL
+                        or calm and sum(c for _, c in self.window) < CHANGING*len(self.window)):
                     self.switch(s, False)
                 continue
             if own:
