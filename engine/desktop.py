@@ -35,7 +35,9 @@ OURS = os.getpid(), os.getppid()
 BITS = dict(Shift=1, Control=2, Alt=4, Meta=8, ControlOrMeta=8)
 BUTTONS = ('left', 'right', 'middle')
 NAMES = dict(Enter='return', ArrowLeft='left', ArrowRight='right', ArrowUp='up', ArrowDown='down')
-MOVE, PRESS, RELEASE = range(3)
+MOVE, PRESS, RELEASE, BROWSER_MOVE = range(4)
+GLIDE_S = .22  # the arrow takes this long to a new place, and a press waits for it
+LETTER_S, TEXT_S = .02, .6  # between two letters, and at most for a whole text
 START_S = 6  # an app the engine opened may come forward this long afterwards
 CLICK_S = .03  # a button still down after this is held, not clicked
 REAL = (  # by button: what the real mouse sends for a move, a press and a release while it is held
@@ -99,7 +101,7 @@ class Arrow:
     """Shows the user where the engine's pointer is. Clicks go through it and the model's pictures leave it out.
 
     An input takes a moment, too short to see. So the arrow glides after it, a line stays behind for a while and a
-    press sends out a ring. macOS draws all of it by itself, no input waits."""
+    press sends out a ring. macOS draws all of it by itself. Only a press waits, until the arrow is there."""
     def __init__(self, width, height):
         self.height = height  # AppKit counts from the bottom of the screen
         self.window = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(((0, 0), (width, height)), 0, 2, False)
@@ -130,6 +132,7 @@ class Arrow:
         self.arrow.setShadowOpacity_(.5)
         self.arrow.setShadowRadius_(4)
         self.at = None
+        self.there = 0  # when it arrives
         self.window.orderFrontRegardless()
 
     def shape(self, width, path=None, parent=None):
@@ -166,11 +169,12 @@ class Arrow:
             self.animate(line, 'opacity', .75, 0, .8)
         CATransaction.commit()
         CATransaction.begin()
-        CATransaction.setAnimationDuration_(0 if not self.at else .05 if held else .22)
+        seconds = 0 if not self.at else .05 if held else GLIDE_S
+        CATransaction.setAnimationDuration_(seconds)
         self.arrow.setPosition_(to)  # glides there from wherever it is seen now
         CATransaction.commit()
         CATransaction.flush()
-        self.at = to
+        self.at, self.there = to, time.monotonic()+seconds
 
     def press(self):
         ring = next(self.rings)
@@ -347,6 +351,8 @@ class Desktop:
             raise
         if phase == MOVE and is_system(window):
             return  # only the real pointer is noticed there
+        if phase == MOVE and not self.held and is_browser(window[0]):
+            phase = BROWSER_MOVE
         if phase == PRESS:
             self.acted = time.monotonic()
             if window != self.typing:
@@ -465,6 +471,7 @@ class Desktop:
 
     async def down(self, key=None, button=None):
         if button:
+            await asyncio.sleep(self.arrow.there-time.monotonic())  # so that the user sees it happen in order
             async with self.turn:
                 await asyncio.to_thread(self.press_button, BUTTONS.index(button))
             self.arrow.press()
@@ -518,8 +525,10 @@ class Desktop:
         self.key(key, False, modifiers)
 
     async def type(self, text):
-        for letter in text:  # one key each, an app without a text field reads only the first of several
-            self.did(self.cua.cua_text(self.keys(), letter.encode()))
+        session, start = self.keys(), time.monotonic()
+        for i, letter in enumerate(text, 1):  # one key each, an app without a text field reads only the first of several
+            self.did(self.cua.cua_text(session, letter.encode()))
+            await asyncio.sleep(start+i*min(LETTER_S, TEXT_S/len(text))-time.monotonic())  # the user sees it being typed
 
     insert_text = type
 

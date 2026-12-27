@@ -54,7 +54,8 @@ fn held(mask: u32) -> Vec<Modifier> {
         .into_iter().enumerate().filter(|(bit, _)| mask >> bit & 1 == 1).map(|(_, m)| m).collect()
 }
 
-/// phase: 0 move, 1 press, 2 release. button: 0 left, 1 right, 2 middle. With a button down a move is a drag.
+/// phase: 0 move, 1 press, 2 release, 3 move in a browser. button: 0 left, 1 right, 2 middle. With a button down a move is a drag.
+/// A browser ignores a move from the background. A drag without a press reaches its page as a move with no button down.
 /// modifiers: bits for Shift, Control, Option, Command.
 #[no_mangle]
 pub extern "C" fn cua_pointer(session: *const InteractiveInputSession, phase: i32, button: i32, modifiers: u32, x: f64, y: f64) -> i32 {
@@ -63,6 +64,7 @@ pub extern "C" fn cua_pointer(session: *const InteractiveInputSession, phase: i3
         0 => (PointerPhase::Move, None),
         1 => (PointerPhase::Down, Some(button)),
         2 => (PointerPhase::Up, Some(button)),
+        3 => (PointerPhase::Move, Some(button)),
         _ => return 2,
     };
     dispatch(session, InteractiveInputEvent::Pointer { phase, button, x_normalized: x, y_normalized: y, modifiers: held(modifiers) })
