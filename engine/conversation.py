@@ -24,7 +24,7 @@ SAID = 1500  # tokens of the model's own replies that always stay, half a minute
 # Only with the first screen of a task. The thinking itself is not seen again, the line it leaves is.
 PLAN_FIRST = """This is the first screen of the task. Work out how to reach the whole goal before you act.
 End this reply, after its commands, with one line beginning with 'plan ': everything the finished result
-has to contain, and the steps in the order that avoids redoing work. Later replies see that line."""
+has to contain, as short numbered steps in the order that avoids redoing work. Later replies see that line."""
 
 
 def encode(value):
