@@ -1,14 +1,16 @@
 """A small field that floats over the screen. Enter starts the goal in a process of its own, the button stops it."""
+import os
 import signal
 import subprocess
 
 import objc
 from AppKit import (NSApplication, NSButton, NSColor, NSFont, NSImage, NSMenu, NSMenuItem, NSPanel, NSScreen, NSFloatingWindowLevel,
                     NSTextField, NSTimer, NSView, NSVisualEffectView)
-from Foundation import NSObject
+from Foundation import NSDistributedNotificationCenter, NSObject
 
 WIDTH, HEIGHT = 320, 36
 HINT = 'Control computer'
+OPENED = 'iamnotskydive.bar.opened'
 
 
 class Panel(NSPanel):
@@ -40,7 +42,7 @@ def symbol(name):
 class Bar(NSObject):
     def open(self):
         self.work = None
-        self.stopping = False
+        self.stopping = self.leaving = False
         area = NSScreen.screens()[0].visibleFrame()  # the screen the engine works on
         self.panel = Panel.alloc().initWithContentRect_styleMask_backing_defer_(
             ((area.origin.x+(area.size.width-WIDTH)/2, area.origin.y+area.size.height-HEIGHT-56), (WIDTH, HEIGHT)),
@@ -107,10 +109,22 @@ class Bar(NSObject):
 
     def look_(self, timer):
         if self.work and self.work.poll() is not None:
-            hint = 'Stopped' if self.stopping else 'Done' if self.work.returncode == 0 else 'Not finished'
+            hint = 'Stopped' if self.stopping else {0: 'Done', 2: 'Blocked'}.get(self.work.returncode, 'Not finished')
             self.work = None
             self.field.setStringValue_('')
             self.show_(hint)
+        if self.leaving and not self.work:
+            NSApplication.sharedApplication().terminate_(None)
+
+    def leave(self):
+        """Quit once the work has let go of the mouse. look_ waits for that: waiting here would hang at a second Ctrl+C."""
+        self.leaving = True
+        self.stop()
+
+    def another_(self, note):
+        """Two fields would lie exactly on top of each other, so the newest one stays."""
+        if note.object() != str(os.getpid()):
+            self.leave()
 
 
 def menu():
@@ -135,11 +149,9 @@ def run(command):
     # The timer also lets Python see Ctrl+C.
     NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(.2, bar, 'look:', None, True)
 
-    def leave(*_):
-        bar.stop()
-        if bar.work:
-            bar.work.wait()
-        app.terminate_(None)
-    signal.signal(signal.SIGINT, leave)
-    signal.signal(signal.SIGTERM, leave)
+    signal.signal(signal.SIGINT, lambda *_: bar.leave())
+    signal.signal(signal.SIGTERM, lambda *_: bar.leave())
+    fields = NSDistributedNotificationCenter.defaultCenter()
+    fields.addObserver_selector_name_object_suspensionBehavior_(bar, 'another:', OPENED, None, 4)  # 4: also while inactive
+    fields.postNotificationName_object_userInfo_deliverImmediately_(OPENED, str(os.getpid()), None, True)
     app.run()
