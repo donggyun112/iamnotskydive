@@ -25,6 +25,30 @@ class Requests(unittest.TestCase):
         self.assertIn('first screen of the task', self.ask(1)[-1]['content'][-1]['text'])
         self.assertNotIn('first screen of the task', self.ask(2)[-1]['content'][-1]['text'])
 
+    def test_a_stale_command_comes_with_its_reason(self):
+        r = reply(self.s, 1, frame(self.s, 1))
+        self.s.refuse(r, dict(action='key', key='r'), 'skipped', 'the reason', stale=True)
+        state = json.loads(self.ask(2)[-1]['content'][0]['text'])
+        self.assertEqual(state['command_results'],
+                         [dict(action='key', status='skipped', code='stale_context', reason='the reason', turn=1)])
+
+    def test_a_late_reply_stands_behind_its_own_screen(self):
+        s, chat = self.s, self.chat
+        first, second = (reply(s, n, frame(s, n)) for n in (1, 2))
+        chat.ask(s, first, None, 60_000)
+        chat.ask(s, second, None, 60_000)
+        second.text, first.text = 'press b\n', 'press a\n'
+        chat.answered(second)
+        chat.answered(first)
+        self.assertEqual([m['content'] if m['role'] == 'assistant' else 'screen' for m in chat.events],
+                         ['screen', 'press a\n', 'screen', 'press b\n'])
+        third, fourth = (reply(s, n, frame(s, n)) for n in (3, 4))
+        chat.ask(s, third, None, 60_000)
+        chat.ask(s, fourth, None, 60_000)
+        third.text = 'move1,1\n'
+        chat.answered(third, moving=True)  # what was sent stays as it was, for the cache
+        self.assertEqual(chat.events[-1]['content'], 'move1,1\n')
+
     @mock.patch('engine.conversation.difference', return_value=10**6)  # every screen is a new picture
     def test_grows_only_at_the_end_until_it_is_full(self, _):
         before = self.ask(1, 'click\n')
@@ -34,7 +58,7 @@ class Requests(unittest.TestCase):
             self.assertLessEqual(sum(map(tokens, now)), 20_000)
             if now[:len(before)] != before:
                 shrunk += 1
-                self.assertLess(sum(map(tokens, now)), 12_000)
+                self.assertLess(sum(map(tokens, now)), 17_000)  # half of it, or .8 where the last 30 s fit
             before = now
         self.assertIn(shrunk, range(2, 8))
 

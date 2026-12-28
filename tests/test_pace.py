@@ -49,7 +49,7 @@ class Tracking(unittest.TestCase):
 class News(unittest.TestCase):
     def test_a_scene_that_changed_by_itself_and_came_to_rest(self):
         for major, later, own, last, news in ((2, .15, False, 1, True), (2, .05, False, 1, False), (0, .15, False, 1, False),
-                                              (2, .15, True, 1, False), (2, .15, False, 2, False)):
+                                              (2, .15, True, 1, True), (2, .15, False, 2, False)):
             s = session()
             self.addCleanup(s.trace.close)
             if own:
@@ -59,6 +59,17 @@ class News(unittest.TestCase):
                 frame(s, n, at=s.started+at)
             s.last_major = major
             self.assertEqual(Pace().news(s, last), news)
+
+    def test_the_effect_of_an_input_is_news_while_other_things_change(self):
+        s = session()
+        self.addCleanup(s.trace.close)
+        for n in range(1, 6):
+            frame(s, n, 1700, at=s.started+n*.05)
+        s.last_major = 5
+        self.assertFalse(Pace().news(s, 1))
+        s.effect = 2
+        self.assertTrue(Pace().news(s, 1))
+        self.assertFalse(Pace().news(s, 2))
 
 
 class Interval(unittest.TestCase):

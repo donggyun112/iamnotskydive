@@ -151,7 +151,7 @@ class Requests:
             self.newest = reply.n
             s.format_error, s.only_planned = reply.format_error, reply.planned
             self.pace.replied(reply.acted)
-        self.conversation.answered(reply)
+        self.conversation.answered(reply, moving=self.pace.overlapping)
         s.log('reply', reply=reply.n, commands=reply.count, error=reply.format_error)
         if reply.count:
             self.lookups.clear()
@@ -177,6 +177,8 @@ class Requests:
                     reply.format_error = 'Repeated identical command. Reassess current pixels and execution history.'
                     return
                 try:
+                    if reply.last is None and act['action'] != 'release' and not self.pace.overlapping and reply.frame.n < s.effect:
+                        raise Stale('its screen did not show yet what the last input did')
                     if reply.unseen and act['action'] != 'release':
                         await self.look_first(reply, act)
                     await s.room(reply, act)

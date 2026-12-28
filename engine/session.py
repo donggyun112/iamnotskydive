@@ -20,6 +20,8 @@ STEP = 64        # pixels between two pointer positions while a button is down
 STEP_S = .004    # seconds between them
 REPEAT_AFTER_S, REPEAT_S = .25, .04  # a key that stays down starts to repeat after this long, and then this often
 MOST_WAITING = 4  # gestures that may wait for the executor. A longer reply is read on once there is room.
+EFFECT = 1.5  # seconds after a click or key in which a change of the scene is its effect. In a quiz the next question came .7 to 1.2 s
+#             later, with an empty screen before it, and replies about the empty one gave the last answer again
 ALIVE = ('queued', 'in flight', 'ACK')
 
 TEXT_FIELD = """()=>{
@@ -61,6 +63,7 @@ class Session:
         self.frames = deque(maxlen=90)
         self.changed = asyncio.Event()
         self.last_major = 0       # newest frame in which the scene changed
+        self.effect = 0  # the newest capture in which the scene changed through a click or key of ours
         self.closing = False
         self.detail = False       # the model asked for a closer look
         self.detail_next = False  # the next capture is the closer look
@@ -124,12 +127,21 @@ class Session:
             pixels, major = await asyncio.to_thread(self.changes.compare, jpg, start, self.inputs())
             if major:
                 self.last_major = n
+                if self.shows_effect(start['finished'], at, pixels):
+                    self.effect = n
             self.frames.append(Frame(n=n, at=at, jpg=jpg, size=self.size, cursor=start['cursor'],
                                      finished=start['finished'], modifiers=modifiers, rtt_ms=rtt, pixels=pixels, full=full))
             self.log('frame', n=n, pixels=pixels)
             self.changed.set()
             self.changed = asyncio.Event()
             await asyncio.sleep(.025)
+
+    def shows_effect(self, finished, at, pixels):
+        """Whether a change of the scene in a capture is what the last click or key did. It stands out from what changes
+        all the time anyway."""
+        row = next((r for r in reversed(self.history[:finished]) if r['action'] not in ('move', 'sleep', 'wait')), {})
+        usual = median([f.pixels for f in list(self.frames)[-8:]] or [0])
+        return 'end_ms' in row and self.ms(at)-row['end_ms'] <= EFFECT*1000 and pixels > 2*usual
 
     async def closer_look(self):
         if hasattr(self.page, 'closer_look'):

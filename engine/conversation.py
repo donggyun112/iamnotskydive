@@ -58,7 +58,8 @@ def facts(s, reply, answer):
             results.append({k: row[k] for k in ('command', 'status', 'start_ms') if k in row})
     for row in [r for r in s.refused if r['told'] >= reply.n-1][-6:]:
         if row['stale']:
-            results.append(dict(action=row['action'], status='skipped', code='stale_context', turn=row['reply']))
+            results.append(dict(action=row['action'], status='skipped', code='stale_context', reason=row['reason'],
+                                turn=row['reply']))
         elif row['reason'] == 'same input outstanding at capture':
             results.append(dict(action=row['action'], status='skipped', code='pending_at_capture'))
         else:
@@ -262,9 +263,15 @@ class Conversation:
         self.summary, self.through, self.untold = summary, through, True
         self.save(dict(summary=summary, through=through))
 
-    def answered(self, reply):
+    def answered(self, reply, moving=False):
         if reply.text:
-            self.events.append(dict(role='assistant', content=reply.text))
+            # Directly after its own screen, not where it arrived. Behind a newer screen it read as the answer to that one,
+            # and the model went on answering one question late: 60 of 78 right, 75 in this order.
+            # While things move, requests overlap all the time and every screen behind it would leave the cache: there it
+            # stays where it arrived.
+            later = (k for k, m in enumerate(self.events) if not moving and m['role'] == 'user'
+                     and json.loads(m['content'][0]['text'])['observation_turn'] > reply.n)
+            self.events.insert(next(later, len(self.events)), dict(role='assistant', content=reply.text))
             self.unseen.append(reply.n)
         else:
             self.empty.add(reply.n)

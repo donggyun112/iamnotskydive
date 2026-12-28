@@ -1,7 +1,7 @@
 """Pick the request pace from the screen.
 
 work: the screen is still. One request at a time. After a reply without a command, only once something changes.
-      When the scene changes by itself, its new state goes out at once, beside the replies under way.
+      When the scene changes after that, its new state goes out at once, beside the replies under way.
 track: the screen keeps changing by itself. Requests overlap once something is seen to move fast or new things keep
        happening. The faster or the more often, the closer together they are. Until then it is as with work.
 What one request may hold follows from the pace: the closer together requests are, the smaller they have to be.
@@ -13,7 +13,7 @@ from collections import deque
 from .screen import speeds
 
 SHORTEST = .25          # seconds between two requests, at the least
-LANES = 4               # requests that may be under way at the same time
+LANES = 6               # requests that may be under way at the same time
 PER_MINUTE = 3_600_000  # input tokens a minute. The service allows 4,000,000. Cached screens hardly delay a reply: 22 ms in 60 pairs
 MOST = 60_000           # input tokens of one request, however long the task. Half of it lost what showed 10 s before
 SETTLE = .2             # seconds a finished input may still be changing the screen
@@ -132,11 +132,14 @@ class Pace:
         self.observing_since = None if acted else time.monotonic()
 
     def news(self, s, last):
-        """The scene changed after screen `last`, not through our input, and has come to rest."""
+        """The scene changed after screen `last` and has come to rest. Through our input as well: what a click does
+        often shows only after the next request has its screen."""
         if self.overlapping or s.last_major <= last or s.finished < len(s.history):
             return False
-        frame = next((f for f in s.frames if f.n == s.last_major), None)
-        return frame is not None and s.frames[-1].at-frame.at >= REST and not own_effect(s, frame)
+        # The effect of an input is news even while something else goes on changing.
+        change = s.effect if s.effect > last else s.last_major
+        frame = next((f for f in s.frames if f.n == change), None)
+        return frame is not None and s.frames[-1].at-frame.at >= REST
 
     def resting(self, asked_at):
         """Still screen, nothing to do: skip requests that would show the same picture."""

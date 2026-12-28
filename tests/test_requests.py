@@ -133,6 +133,26 @@ class Replies(unittest.IsolatedAsyncioTestCase):
         self.assertLess(closer-asked, 400)
         self.assertLess(closer, third)
 
+    async def test_a_reply_to_the_question_before_is_stale(self):
+        s, r = self.s, self.r
+        before = reply(s, 1)
+        after = reply(s, 2, frame(s, s.frames[-1].n+1))
+        s.effect = after.frame.n
+        await answer(r, before, 'key Enter\n')
+        self.assertEqual((before.count, len(s.history)), (0, 0))
+        await answer(r, after, 'key Enter\n')
+        self.assertEqual(after.count, 1)
+
+    async def test_only_a_change_soon_after_a_click_or_key_is_its_effect(self):
+        s = self.s
+        s.history[:] = [dict(action='click', end_ms=1000), dict(action='move', end_ms=1010)]
+        at = lambda ms: s.started+ms/1000
+        self.assertEqual([s.shows_effect(2, at(1400), 50), s.shows_effect(2, at(2600), 50), s.shows_effect(0, at(1400), 50)],
+                         [True, False, False])
+        for n in range(8):
+            frame(s, 10+n, 1700)  # moving dashes
+        self.assertEqual([s.shows_effect(2, at(1400), 1790), s.shows_effect(2, at(1400), 7800)], [False, True])
+
     async def test_a_slow_reply_is_told_later(self):
         one, two = reply(self.s, 1), reply(self.s, 2, frame(self.s, 2))
         await answer(self.r, two, 'move1,1\n')
