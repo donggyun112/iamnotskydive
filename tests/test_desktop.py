@@ -17,6 +17,18 @@ class Clicks(unittest.TestCase):
                 desktop.Desktop.count(mac, button)
                 self.assertEqual(mac.pressed[-1], count, (now, at, button))
 
+    def test_a_save_panel_takes_its_input_in_the_process_that_draws_it(self):
+        from engine import desktop
+        window = lambda pid, number, width, shown: dict(kCGWindowOwnerPID=pid, kCGWindowNumber=number, kCGWindowIsOnscreen=shown,
+                                                        kCGWindowBounds=dict(X=0, Y=0, Width=width, Height=200))
+        every = [window(1, 10, 370, True), window(1, 11, 900, True), window(2, 20, 370, False), window(3, 30, 900, False),
+                 window(3, 31, 370, False)]
+        with patch.object(desktop.Quartz, 'CGWindowListCopyWindowInfo', return_value=every), \
+                patch.object(desktop, 'program', lambda pid: desktop.PANELS if pid == 3 else 'other'):
+            self.assertEqual(desktop.inside((1, 10)), (3, 31))
+            every[3]['kCGWindowOwnerPID'] = 2  # the same size alone is not enough
+            self.assertEqual(desktop.inside((1, 11)), (1, 11))
+
 
 if __name__ == '__main__':
     unittest.main()

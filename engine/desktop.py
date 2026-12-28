@@ -32,6 +32,7 @@ from playwright.async_api import Error
 
 LIBRARY = Path(__file__).resolve().parent.parent/'native/target/release/libcuabridge.dylib'
 OURS = os.getpid(), os.getppid()
+PANELS = 'com.apple.appkit.xpc.openAndSavePanelService'
 BITS = dict(Shift=1, Control=2, Alt=4, Meta=8, ControlOrMeta=8)
 BUTTONS = ('left', 'right', 'middle')
 NAMES = dict(Enter='return', Delete='forward_delete', ArrowLeft='left', ArrowRight='right', ArrowUp='up', ArrowDown='down')
@@ -217,6 +218,24 @@ def spotlight():
     return visible(lambda w: w['kCGWindowOwnerName'] in ('Spotlight', 'Siri') and w['kCGWindowBounds']['Width'] > 300)
 
 
+def program(process):
+    path = ctypes.create_string_buffer(4096)
+    ctypes.CDLL(None).proc_pidpath(process, path, len(path))
+    return Path(os.fsdecode(path.value)).name
+
+
+def inside(window):
+    """macOS draws its save and open panels in a process of its own and shows them in a window of the app. What is sent to
+    the app only selects that window. The buttons are in a hidden window of the same size that belongs to the process."""
+    every = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionAll, 0)
+    box = next((w['kCGWindowBounds'] for w in every if w['kCGWindowNumber'] == window[1]), None)
+    for w in every:
+        if (w['kCGWindowBounds'] == box and w['kCGWindowOwnerPID'] != window[0] and not w.get('kCGWindowIsOnscreen')
+                and program(w['kCGWindowOwnerPID']) == PANELS):
+            return w['kCGWindowOwnerPID'], w['kCGWindowNumber']
+    return window
+
+
 def is_system(window):
     """The desktop, the Dock, the menu bar and open menus lie below or above the windows of the apps."""
     for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionIncludingWindow, window[1]):
@@ -242,6 +261,7 @@ class Desktop:
         self.home = None       # the app the user works in
         self.closed = threading.Event()
         self.sessions = {}    # (process, window): Cua's connection to it
+        self.inner = {}       # (process, window): the one that takes its input
 
     async def __aenter__(self):
         NSApplication.sharedApplication().setActivationPolicy_(1)  # connects this process to the screen, without a Dock icon
@@ -333,6 +353,7 @@ class Desktop:
         raise Error('the window is gone' if self.held else 'there is no window at this point')
 
     def session(self, window):
+        window = self.inner.get(window, window)
         if window not in self.sessions:
             session = self.cua.cua_open(*window)
             if not session:
@@ -368,6 +389,7 @@ class Desktop:
             if window != self.typing:
                 self.cua.cua_select(*window)  # otherwise the first press would only select the window
             self.typing = self.held = window
+            self.inner[window] = inside(window)
             self.count(button)
             self.cua.cua_clicks(self.pressed[-1])
         self.did(self.cua.cua_pointer(self.session(window), phase, button, self.modifiers, x, y))
@@ -553,4 +575,5 @@ class Desktop:
 
     async def wheel(self, dx, dy):
         window, x, y = self.target()
+        self.inner[window] = inside(window)
         self.did(self.cua.cua_scroll(self.session(window), x, y, dy))
