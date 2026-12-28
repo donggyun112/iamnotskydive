@@ -70,11 +70,17 @@ class Interval(unittest.TestCase):
         return pace
 
     def test_follows_the_fastest_thing(self):
-        self.assertEqual(self.at(*[.3]*15).interval(), SHORTEST)  # not known yet
+        self.assertEqual(self.at().interval(), .75)  # nothing seen moving yet: one whole reply apart
         self.assertAlmostEqual(self.at(*[.3]*16).interval(), .5)
         self.assertAlmostEqual(self.at(*[.1]*15, .3).interval(), .5)
         self.assertEqual(self.at(*[2]*16).interval(), SHORTEST)
         self.assertEqual(self.at(*[.01]*16).interval(), .75)  # at the slowest one whole reply apart
+
+    def test_what_changes_without_going_anywhere_does_not_overlap(self):
+        for speeds, onsets, overlapping in (((), (), False), ((0, .07, 0), (), False), ((0, .6, 0), (), True), ((), (0, 1.2, 2.4, 3.6), True)):
+            pace = self.at(*speeds, onsets=onsets)
+            self.assertEqual(pace.overlapping, overlapping, (speeds, onsets))
+            self.assertEqual(pace.input_limit() < MOST, overlapping)
 
     def test_follows_new_events(self):
         self.assertAlmostEqual(self.at(*[0]*16, onsets=[0, 1.2, 2.4, 3.6, 6]).interval(), .45)

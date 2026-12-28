@@ -109,9 +109,14 @@ class Changes:
 
 
 def speeds(frames):
-    """Screens per second of each distinct thing seen moving between two recent captures."""
+    """Screens per second of each distinct thing seen moving between two recent captures.
+    What is too fast to be found again .12 s later is looked for in the captures right after each other."""
+    return moved(frames, .12, .004) or moved(frames, .03, .01)
+
+
+def moved(frames, apart, least):
     latest = frames[-1]
-    earlier = next((f for f in reversed(frames) if latest.at-f.at >= .12), None)
+    earlier = next((f for f in reversed(frames) if latest.at-f.at >= apart), None)
     if earlier is None or latest.at-earlier.at > .25:
         return []
     before, now = (cv.cvtColor(decode(f.jpg), cv.COLOR_BGR2GRAY) for f in (earlier, latest))
@@ -128,6 +133,6 @@ def speeds(frames):
         if not found[i, 0] or not valid[i, 0] or error[i, 0] > 16 or math.dist(p, back[i, 0]) > 2:
             continue
         distance = math.hypot(*((p-old[i, 0])/now.shape[::-1]))
-        if distance >= .004:
+        if distance >= least:
             result.append(distance/(latest.at-earlier.at))
     return result

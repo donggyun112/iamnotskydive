@@ -254,6 +254,10 @@ class Conversation:
         shown = [json.loads(m['content'][0]['text'])['observation_turn'] for m in self.events if screens(m)]
         return sorted((t for t in self.turns if self.through < t['number'] < min(shown, default=0)), key=lambda t: t['number'])
 
+    def plan(self):
+        """The newest plan line, however long ago it was written."""
+        return next((line for t in reversed(self.turns) for line in t['reply'].splitlines() if line.startswith('plan')), None)
+
     def summarized(self, summary, through):
         self.summary, self.through, self.untold = summary, through, True
         self.save(dict(summary=summary, through=through))

@@ -1,10 +1,11 @@
 import asyncio
+import itertools
 import json
 import time
 import unittest
 from unittest import mock
 
-from engine.requests import Reply
+from engine.requests import LANES, Reply
 from tests.fakes import Page, Terra, frame, jpg, play, reply, requests, session, trace
 
 
@@ -219,11 +220,11 @@ class Asking(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_moving_screen_overlaps_requests(self):
         def moving(s):
-            x = iter(range(0, 1300, 10))
+            x = itertools.cycle(range(0, 1200, 25))
 
             async def screenshot(**_):
                 await asyncio.sleep(.01)
-                return jpg(next(x, 0))
+                return jpg(next(x))
             s.page.screenshot = screenshot
         terra = Terra(think=1)
         s, _ = await play(terra, seconds=2.6, prepare=moving)
@@ -245,14 +246,30 @@ class Asking(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(told[3]['task_result']['items'][0]['output'], 'memo write roof red\n')
         self.assertEqual(sum(p['type'] == 'input_image' for p in terra.asked[3][1][-1]['content']), 2)
 
-    async def test_one_lost_reply_is_passed_over_two_are_not(self):
-        s, _ = await play(Terra(None, 'done fine\n'))
+    async def test_a_lost_reply_is_asked_for_again_until_too_many_are(self):
+        s, _ = await play(Terra('move1,1\n', None, 'done fine\n'))
         self.assertEqual(s.stop, 'done')
         with self.assertRaises(TimeoutError):
             r = requests(session())
-            r.stalled, r.terra = True, Terra(None)
+            r.lost, r.terra = LANES, Terra(None, None)
             f = frame(r.s)
-            await r.one(Reply(1, f, 0, 0, False, False), [], None)
+            await r.one(Reply(2, f, 0, 0, False, False), [], None)
+
+    async def test_the_first_reply_may_be_lost_too(self):
+        s, _ = await play(Terra(None, 'done fine\n'))
+        self.assertEqual(s.stop, 'done')
+
+    async def test_a_reply_that_broke_off_stays_in_the_conversation(self):
+        class Broken(Terra):
+            async def reply(self, messages, number):
+                async for line in super().reply(messages, number):
+                    yield line
+                if number == 1:
+                    raise TimeoutError
+        terra = Broken('move5,6\n', 'done fine\n')
+        s, _ = await play(terra)
+        self.assertEqual(s.stop, 'done')
+        self.assertIn(dict(role='assistant', content='move5,6\n'), terra.asked[1][1])
 
     async def test_the_model_is_told_what_was_wrong(self):
         terra = Terra('Let me click\n', 'click\n', 'done yes\n')

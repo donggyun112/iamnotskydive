@@ -80,6 +80,7 @@ Use integer pixels of the current image, including after inspect. latest.screen 
 Top left is (0,0). Stay below width and height. Move first, then click at the current cursor.
 Mouse commands (each on a separate line):
 click performs a left click at the cursor. Never append coordinates to click.
+For a double click, such as to open a file, send click twice in the same reply with nothing between.
 drag or drag left presses and holds the left button at the cursor. Supported forms: drag left, drag right, drag middle.
 For each separate drag, move to the start, send drag once, move to the end, then send release.
 Repeating drag does not lift the button. A click cannot end a drag.

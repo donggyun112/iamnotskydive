@@ -159,7 +159,7 @@ class Terra:
             elif event['type'] in ENDED:
                 error = event.get('error') or (event.get('response') or {}).get('error') or {}
                 self.log('service_error', reply=number, kind=event['type'], code=error.get('code'))
-                raise RuntimeError('the service did not complete the reply')
+                raise TimeoutError('the service did not complete the reply')
 
     async def close(self):
         await asyncio.gather(*(lane.close() for lane in self.lanes))  # the service takes 2 s to answer each

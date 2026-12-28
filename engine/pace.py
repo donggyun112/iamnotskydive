@@ -2,8 +2,8 @@
 
 work: the screen is still. One request at a time. After a reply without a command, only once something changes.
       When the scene changes by itself, its new state goes out at once, beside the replies under way.
-track: the screen keeps changing by itself. Overlapping requests.
-       The faster things move, or the more often something new happens, the closer together they are.
+track: the screen keeps changing by itself. Requests overlap once something is seen to move fast or new things keep
+       happening. The faster or the more often, the closer together they are. Until then it is as with work.
 What one request may hold follows from the pace: the closer together requests are, the smaller they have to be.
 """
 import statistics
@@ -98,39 +98,42 @@ class Pace:
             self.speeds.popleft()
 
     def speed(self):
-        """Measured, not assumed: None without 16 samples of motion and a known delay. 0 if 16 looks saw none."""
-        looks = [v for _, v in tuple(self.speeds)]
-        moving = [v for v in looks if v]
-        if self.delay_ms is None or len(looks) < 16:
-            return None
-        if not moving:
-            return 0
-        # The fastest, not a typical one: something fast starts among slow things, and many looks miss it.
-        return max(moving) if len(moving) >= 16 else None
+        """Of the fastest thing seen, 0 while nothing was. Not a typical one: something fast starts among slow things,
+        and many looks miss it."""
+        return max((v for _, v in tuple(self.speeds)), default=0)
+
+    def whole(self):
+        """Seconds one reply takes, about a second until that is measured."""
+        return (self.delay_ms or 1000)/1000
 
     def interval(self):
         """Seconds between requests, up to one whole reply, which is one request at a time."""
         speed = self.speed()
-        if speed is None:
-            return SHORTEST
-        limits = [STEP/speed] if speed else []
+        limits = [self.whole()]+([STEP/speed] if speed else [])
         if len(self.onsets) >= 4:  # two looks for each new event, the first early enough to answer before the next one
             times = list(self.onsets)
             # An event missed beside our own input makes a gap two or three periods long. Go by the short gaps.
             gaps = sorted(b-a for a, b in zip(times, times[1:]))
             period = gaps[len(gaps)//4]
-            limits.append(min(period/2, period-self.delay_ms/1000))
-        return max(SHORTEST, min(limits+[self.delay_ms/1000])) if limits else SHORTEST
+            limits.append(min(period/2, period-self.whole()))
+        return max(SHORTEST, min(limits))
+
+    @property
+    def overlapping(self):
+        """Something has moved too far, or something new has happened, by the time one reply is there. A blinking cursor,
+        a busy sign or the dashes around a selection change all the time and go nowhere. Requests nearly one reply apart
+        gain nothing and make replies stale."""
+        return self.tracking and self.interval() < .75*self.whole()
 
     def input_limit(self):
-        return min(MOST, int(PER_MINUTE*(self.interval() if self.tracking else 60)/60))
+        return min(MOST, int(PER_MINUTE*(self.interval() if self.overlapping else 60)/60))
 
     def replied(self, acted):
         self.observing_since = None if acted else time.monotonic()
 
     def news(self, s, last):
         """The scene changed after screen `last`, not through our input, and has come to rest."""
-        if self.tracking or s.last_major <= last or s.finished < len(s.history):
+        if self.overlapping or s.last_major <= last or s.finished < len(s.history):
             return False
         frame = next((f for f in s.frames if f.n == s.last_major), None)
         return frame is not None and s.frames[-1].at-frame.at >= REST and not own_effect(s, frame)

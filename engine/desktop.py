@@ -26,7 +26,7 @@ import objc
 import CoreMedia
 import Quartz
 import ScreenCaptureKit as Kit
-from AppKit import NSApplication, NSColor, NSObject, NSRunningApplication, NSScreenSaverWindowLevel, NSWindow, NSWorkspace
+from AppKit import NSApplication, NSColor, NSEvent, NSObject, NSRunningApplication, NSScreenSaverWindowLevel, NSWindow, NSWorkspace
 from Quartz import CATransaction
 from playwright.async_api import Error
 
@@ -40,6 +40,7 @@ GLIDE_S = .22  # the arrow takes this long to a new place, and a press waits for
 LETTER_S, TEXT_S = .02, .6  # between two letters, and at most for a whole text
 START_S = 6  # an app the engine opened may come forward this long afterwards
 CLICK_S = .03  # a button still down after this is held, not clicked
+SAME_PLACE = 4  # pixels between the two presses of a double click, at most
 REAL = (  # by button: what the real mouse sends for a move, a press and a release while it is held
     (Quartz.kCGEventLeftMouseDragged, Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp),
     (Quartz.kCGEventRightMouseDragged, Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp),
@@ -58,7 +59,7 @@ def bridge():
             ('cua_front', [whole, bits], ctypes.c_bool), ('cua_front_app', [], whole), ('cua_keyboard', [whole, bits], ctypes.c_bool),
             ('cua_raise', [whole, bits], ctypes.c_bool),
             ('cua_pointer', [pointer, whole, whole, bits, real, real], whole), ('cua_scroll', [pointer, real, real, real], whole),
-            ('cua_key', [pointer, text, ctypes.c_bool, bits], whole), ('cua_text', [pointer, text], whole)):
+            ('cua_clicks', [whole], None), ('cua_key', [pointer, text, ctypes.c_bool, bits], whole), ('cua_text', [pointer, text], whole)):
         function = getattr(library, name)
         function.argtypes, function.restype = arguments, result
     return library
@@ -234,6 +235,7 @@ class Desktop:
         self.typing = None    # the window that was pressed last gets the keys
         self.soon = None      # a button that went down in a browser and may still be a click
         self.borrowed = None  # the button the user's pointer holds, where it was and which window was in front
+        self.pressed = None, (0, 0), 0, 1  # the last press: button, place, time and which in a row it was
         self.turn = asyncio.Lock()
         self.acted = -START_S  # when the engine last did something that can bring an app forward
         self.posted = 0        # when the engine last used the real mouse or keyboard
@@ -342,6 +344,14 @@ class Desktop:
         if code:
             raise Error('the window did not take the input')
 
+    def count(self, button):
+        """Apps read from the event whether a press is the second of a double click. macOS counts only the real mouse."""
+        last, (x, y), when, clicks = self.pressed
+        now = time.monotonic()
+        again = (last == button and now-when < NSEvent.doubleClickInterval()
+                 and max(abs(self.at[0]-x), abs(self.at[1]-y)) <= SAME_PLACE)
+        self.pressed = button, self.at, now, clicks+1 if again else 1
+
     def point(self, phase, button=0):
         try:
             window, x, y = self.target()
@@ -358,6 +368,8 @@ class Desktop:
             if window != self.typing:
                 self.cua.cua_select(*window)  # otherwise the first press would only select the window
             self.typing = self.held = window
+            self.count(button)
+            self.cua.cua_clicks(self.pressed[-1])
         self.did(self.cua.cua_pointer(self.session(window), phase, button, self.modifiers, x, y))
         if phase == RELEASE:
             self.held = None
@@ -408,7 +420,7 @@ class Desktop:
         event = Quartz.CGEventCreateMouseEvent(None, kind, self.at, button)
         Quartz.CGEventSetFlags(event, sum(flag for bit, flag in FLAGS.items() if self.modifiers & bit))
         if kind != Quartz.kCGEventMouseMoved:
-            Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, 1)
+            Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, self.pressed[-1])
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
 
     def borrow(self):
@@ -425,6 +437,7 @@ class Desktop:
             time.sleep(.05)
         self.borrowed, self.typing = (button, place, None if system or before == window else before), None if system else window
         self.post(Quartz.kCGEventMouseMoved, 0)
+        self.count(button)
         self.post(REAL[button][PRESS], button)
 
     def give_back(self):

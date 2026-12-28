@@ -198,7 +198,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
         four = asyncio.create_task(read(4))
         await asyncio.sleep(.01)
         lanes[0].events.put_nowait(dict(type='response.failed', response=dict(error=dict(code='x'))))
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(TimeoutError):
             await four
         await t.close()
 

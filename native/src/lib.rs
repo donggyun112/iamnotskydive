@@ -70,6 +70,12 @@ pub extern "C" fn cua_pointer(session: *const InteractiveInputSession, phase: i3
     dispatch(session, InteractiveInputEvent::Pointer { phase, button, x_normalized: x, y_normalized: y, modifiers: held(modifiers) })
 }
 
+/// Which click in a row the next press and release are: 2 for the second of a double click.
+#[no_mangle]
+pub extern "C" fn cua_clicks(count: i32) {
+    CLICKS.store(count.into(), std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Positive scrolls down, in pixels.
 #[no_mangle]
 pub extern "C" fn cua_scroll(session: *const InteractiveInputSession, x: f64, y: f64, down: f64) -> i32 {

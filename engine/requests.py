@@ -40,7 +40,7 @@ class Requests:
         self.pace = Pace()
         self.newest = 0       # newest reply that has ended
         self.answer = None    # to a memo or history line, for the next request
-        self.stalled = False  # the last reply never came
+        self.lost = 0         # replies in a row that never came or broke off
         self.stuck = 0        # see STUCK
         self.lookups = set()  # in the history since the last input. Only one asked for again gets nowhere
         self.told = 0         # how many of the user's messages the requests have
@@ -65,7 +65,7 @@ class Requests:
                 if s.frames and s.frames[-1] is not newest:
                     newest, came = s.frames[-1], time.monotonic()
                 if s.detail:
-                    if len(active) >= (LANES if pace.tracking else 1):
+                    if len(active) >= (LANES if pace.overlapping else 1):
                         await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
                         continue
                     s.detail_next = True
@@ -75,17 +75,17 @@ class Requests:
                 if pace.tracking and measuring is None and time.monotonic() >= measured+.25:
                     measured = time.monotonic()
                     measuring = asyncio.create_task(asyncio.to_thread(pace.measure, list(s.frames)[-12:]))
-                gap = pace.interval()
+                gap, overlapping = pace.interval(), pace.overlapping
                 # The model chose this pause itself.
                 paused = any(r['action'] == 'wait' for r in s.history[s.finished:])
                 said = len(s.said) > self.told  # goes out at once, whatever is under way
                 news = pace.news(s, last)  # may be gone again before the reply under way has ended
-                free = len(active) < (LANES if pace.tracking or said or news else 1) and (not pace.tracking or s.detail or time.monotonic() >= sent+gap)
+                free = len(active) < (LANES if overlapping or said or news else 1) and (not overlapping or s.detail or time.monotonic() >= sent+gap)
                 frame = None
                 if free and (said or not paused) and (s.detail or said or not pace.resting(asked_at)):
                     frame = self.next_frame(last)
                 # The next screen is closer than this one is old. Sending this one only adds delay.
-                if pace.tracking and frame and not s.detail and time.monotonic() > came+.02:
+                if overlapping and frame and not s.detail and time.monotonic() > came+.02:
                     frame = None
                 if frame is None:
                     screen = asyncio.ensure_future(s.changed.wait())
@@ -96,8 +96,8 @@ class Requests:
                     continue
                 last, asked_at, sent = frame.n, frame.at, time.monotonic()
                 pace.observing_since = None
-                s.log('request', reply=s.asked+1, frame=frame.n, under_way=len(active), pace='track' if pace.tracking else 'work',
-                      interval_ms=round(1000*gap) if pace.tracking else None)
+                s.log('request', reply=s.asked+1, frame=frame.n, under_way=len(active), pace='track' if overlapping else 'work',
+                      interval_ms=round(1000*gap) if overlapping else None)
                 active.add(asyncio.create_task(self.one(*self.ask(frame))))
         finally:
             if measuring:
@@ -118,7 +118,7 @@ class Requests:
         s = self.s
         s.asked += 1
         reply = Reply(n=s.asked, frame=frame, boundary=frame.finished, prior=len(s.history), closer=s.detail,
-                      unseen=self.pace.tracking and frame.finished < len(s.history))
+                      unseen=self.pace.overlapping and frame.finished < len(s.history))
         if s.detail:
             s.detail, s.looked = False, reply.n
         if len(s.said) > self.told:
@@ -132,14 +132,18 @@ class Requests:
         try:
             async with aclosing(self.terra.reply(messages, reply.n)) as arriving:
                 await self.read(reply, arriving)
-            self.stalled = False
+            self.lost = 0
         except TimeoutError:
-            # Other requests go on. A second stall in a row means the service is not answering.
-            if self.stalled or answer or reply.closer:
+            # The next request asks again. This many in a row mean the service is not answering.
+            self.lost += 1
+            if self.lost > LANES:
                 raise
-            self.stalled = True
             s.log('reply_lost', reply=reply.n)
-            return
+            await asyncio.sleep(self.lost)
+            if not reply.text:
+                self.answer, s.detail = self.answer or answer, s.detail or reply.closer
+                return
+            # It broke off halfway. What had arrived was carried out, so it stays in the conversation.
         finally:
             if s.owner == reply.n:
                 s.owner = None
