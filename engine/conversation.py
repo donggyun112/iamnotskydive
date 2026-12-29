@@ -228,6 +228,8 @@ class Conversation:
         recalled = answer.pop('image', None) if answer else None
         state = facts(s, reply, answer)
         said = instruction(s, state, reply.closer)
+        if reply.think:
+            said = 'You asked for time to reason. Work out the whole result and check it before the first command. Then send every input it takes in this one reply. '+said
         state['observation_turn'] = reply.n
         if self.untold:
             state['summary'], self.untold = dict(through_turn=self.through, text=self.summary), False

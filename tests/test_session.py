@@ -175,6 +175,20 @@ class Admitting(unittest.IsolatedAsyncioTestCase):
         s.admit(r, CLICK)
         self.assertEqual(len(s.history), 2)
 
+    async def test_a_click_under_way_is_not_a_drag(self):
+        s = self.s = session()
+        frame(s)
+        s.page.slow = .03
+        r = reply(s)
+        async with working(s):
+            s.admit(r, move(100))
+            s.admit(r, CLICK)
+            while not s.held_buttons:
+                await asyncio.sleep(.001)
+            s.admit(r, move(200))
+            s.admit(r, CLICK)
+        self.assertEqual([h['status'] for h in s.history], ['ACK']*4)
+
     async def test_no_click_while_dragging(self):
         s = self.s = session()
         r = reply(s, 1, frame(s, 1))

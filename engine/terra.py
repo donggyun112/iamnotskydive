@@ -17,7 +17,7 @@ URL = 'wss://api.openai.com/v1/responses'
 MODEL = 'gpt-6.1-terra'
 SIDE = LANES         # the lane beside those of the work, for summaries
 SILENCE = 20         # seconds without any event before a reply counts as lost
-THINKING = 180       # the same while the first request thinks
+THINKING = 180       # the same while the model reasons
 ENDED = ('response.completed', 'response.failed', 'response.incomplete', 'response.cancelled', 'error')
 
 
@@ -34,11 +34,11 @@ def api_key():
     return key
 
 
-def payload(messages, first):
-    """A new task: think it through once. Every later request answers at once."""
-    body = dict(type='response.create', model=MODEL, reasoning=dict(effort='high' if first else 'none'),
+def payload(messages, think):
+    """A new task is thought through once, and later whatever the model asks time for. Every other request is answered at once."""
+    body = dict(type='response.create', model=MODEL, reasoning=dict(effort='high' if think else 'none'),
                 service_tier='fast', store=False, input=messages)
-    return body if first else dict(body, temperature=.3)  # not accepted together with reasoning
+    return body if think else dict(body, temperature=.3)  # not accepted together with reasoning
 
 
 def codex_payload(body):
@@ -134,7 +134,7 @@ class Terra:
             if i in self.replies:
                 self.replies[i][1].put_nowait(None)
 
-    async def reply(self, messages, number, side=False):
+    async def reply(self, messages, number, side=False, think=False):
         """Yields the text as it arrives. Ends only when the reply is complete."""
         while not side and not self.idle:
             self.freed.clear()
@@ -144,12 +144,13 @@ class Terra:
             raise RuntimeError('connection closed')
         events = asyncio.Queue()
         self.replies[i] = number, events
-        body = payload(messages, first=number == 1)
+        think = think or number == 1
+        body = payload(messages, think)
         data = json.dumps(codex_payload(body) if self.codex else body, ensure_ascii=False, separators=(',', ':'))
         await self.lanes[i].send(data)
         self.log('sent', reply=number, lane=i, messages=len(messages), bytes=len(data.encode()))
         while True:
-            event = await asyncio.wait_for(events.get(), THINKING if number == 1 else SILENCE)
+            event = await asyncio.wait_for(events.get(), THINKING if think else SILENCE)
             if event is None:
                 raise RuntimeError('connection closed')
             if event['type'] == 'response.output_text.delta':

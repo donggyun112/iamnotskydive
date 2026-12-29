@@ -69,7 +69,7 @@ class Terra:
         self.script, self.think = script, think
         self.asked = []  # (time, messages)
 
-    async def reply(self, messages, number):
+    async def reply(self, messages, number, think=False):
         self.asked.append((time.monotonic(), messages))
         await asyncio.sleep(self.think)
         text = self.script[number-1] if number <= len(self.script) else ''

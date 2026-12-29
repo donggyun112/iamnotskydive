@@ -63,10 +63,10 @@ def command(line, size):
         if value:
             raise ValueError('use move then click on a separate line')
         return dict(action='click')
-    if op == 'path' or op == 'inspect' and value:
-        raise ValueError('use move for positions and inspect alone for detail')
-    if op == 'inspect':
-        return dict(action='inspect')
+    if op == 'path' or op in ('inspect', 'think') and value:
+        raise ValueError('use move for positions, inspect alone for detail and think alone for time to reason')
+    if op in ('inspect', 'think'):
+        return dict(action=op)
     if op == 'drag':
         if value and value not in BUTTONS:
             raise ValueError('expected drag [left|right|middle]')

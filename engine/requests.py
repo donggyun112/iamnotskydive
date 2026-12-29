@@ -22,6 +22,7 @@ class Reply:
     boundary: int         # inputs that had ended before its screen was captured
     prior: int            # inputs admitted before it was asked for
     closer: bool          # its screen answers an inspect
+    think: bool = field(default=False, kw_only=True)  # it may reason first
     unseen: bool          # it may repeat an input whose result its screen does not show
     count: int = 0        # inputs admitted from it
     last: str = None      # what the newest of them was
@@ -76,8 +77,8 @@ class Requests:
                     measured = time.monotonic()
                     measuring = asyncio.create_task(asyncio.to_thread(pace.measure, list(s.frames)[-12:]))
                 gap, overlapping = pace.interval(), pace.overlapping
-                # The model chose this pause itself.
-                paused = any(r['action'] == 'wait' for r in s.history[s.finished:])
+                # The model chose this pause itself. While it reasons, replies without reasoning would act on guesses.
+                paused = s.thinking or any(r['action'] == 'wait' for r in s.history[s.finished:])
                 said = len(s.said) > self.told  # goes out at once, whatever is under way
                 news = pace.news(s, last)  # may be gone again before the reply under way has ended
                 free = len(active) < (LANES if overlapping or said or news else 1) and (not overlapping or s.detail or time.monotonic() >= sent+gap)
@@ -120,7 +121,8 @@ class Requests:
         reply = Reply(n=s.asked, frame=frame, boundary=frame.finished, prior=len(s.history), closer=s.detail,
                       unseen=self.pace.overlapping and frame.finished < len(s.history))
         if s.detail:
-            s.detail, s.looked = False, reply.n
+            reply.think, s.detail, s.think, s.looked = s.think, False, False, reply.n
+            s.thinking = reply.n if reply.think else s.thinking
         if len(s.said) > self.told:
             self.told, self.stuck = len(s.said), 0
         answer, self.answer = self.answer, None
@@ -130,7 +132,7 @@ class Requests:
     async def one(self, reply, messages, answer):
         s = self.s
         try:
-            async with aclosing(self.terra.reply(messages, reply.n)) as arriving:
+            async with aclosing(self.terra.reply(messages, reply.n, think=reply.think)) as arriving:
                 await self.read(reply, arriving)
             self.lost = 0
         except TimeoutError:
@@ -142,11 +144,14 @@ class Requests:
             await asyncio.sleep(self.lost)
             if not reply.text:
                 self.answer, s.detail = self.answer or answer, s.detail or reply.closer
+                s.think = s.think or reply.think
                 return
             # It broke off halfway. What had arrived was carried out, so it stays in the conversation.
         finally:
             if s.owner == reply.n:
                 s.owner = None
+            if s.thinking == reply.n:
+                s.thinking = None
         if reply.n > self.newest:
             self.newest = reply.n
             s.format_error, s.only_planned = reply.format_error, reply.planned
@@ -226,7 +231,7 @@ class Requests:
                     raise Refused('previous input failed or the screen changed during inference')
                 if s.last_major > reply.frame.n:
                     raise Stale('previous input failed or the screen changed during inference')
-        if act['action'] not in ('move', 'click', 'drag', 'inspect'):
+        if act['action'] not in ('move', 'click', 'drag', 'inspect', 'think'):
             raise Refused('wait for observed input results before non-pointer actions')
 
     async def end(self, reply, act):

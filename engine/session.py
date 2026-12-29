@@ -66,6 +66,8 @@ class Session:
         self.effect = 0  # the newest capture in which the scene changed through a click or key of ours
         self.closing = False
         self.detail = False       # the model asked for a closer look
+        self.think = False        # and for time to reason about it
+        self.thinking = None      # the turn whose reply is reasoning
         self.detail_next = False  # the next capture is the closer look
         self.looked = 0           # the newest request that carried one
         # input
@@ -182,8 +184,16 @@ class Session:
         """Without a hold, moves do not depend on each other: only the newest target matters."""
         return self.only(('move',), rows)
 
+    def dragging(self):
+        """Whether a button is down once everything admitted has run. A click under way has it down only for a moment."""
+        held = bool(self.held_buttons)
+        for row in self.history[self.finished:]:
+            if row['status'] != 'superseded' and row['action'] in ('click', 'drag', 'release'):
+                held = row['action'] == 'drag'
+        return held
+
     def only(self, actions, rows):
-        return (not self.held_buttons and not self.held_keys
+        return (not self.dragging() and not self.held_keys
                 and all(r['action'] in actions and r['status'] in (*ALIVE, 'superseded') for r in rows))
 
     def newer_move(self, reply, act):
@@ -222,14 +232,14 @@ class Session:
         if reply.n < self.newest or not newer and len(self.history) != reply.prior+reply.count:
             raise Stale('a newer proposal or execution has changed the plan')
         self.newest = reply.n
-        self.detail = False
+        self.detail = self.think = False
         self.format_error = None
         prior = len(self.history) if newer and act['action'] == 'move' else reply.prior
-        if act['action'] == 'inspect':
+        if act['action'] in ('inspect', 'think'):
             if reply.n < self.looked:
                 self.refuse(reply, act, 'skipped', 'same input outstanding at capture')
                 raise Duplicate('same input outstanding at capture')
-            self.detail = True
+            self.detail, self.think = True, act['action'] == 'think'
             reason = 'Requested closer view of the full screen.'
             self.refuse(reply, act, 'inspection', reason)
             raise Refused(reason)
@@ -294,11 +304,7 @@ class Session:
         elif op == 'click':
             if any(r['action'] == 'click' and r['target'] == target for r in pending):
                 raise Duplicate('same input outstanding at capture')
-            held = bool(self.held_buttons)
-            for row in self.history[self.finished:]:
-                if row['status'] != 'superseded' and row['action'] in ('drag', 'release'):
-                    held = row['action'] == 'drag'
-            if held:
+            if self.dragging():
                 raise Refused('Button held. To end the drag, send release before moving to a new target or clicking.')
         elif op in ('key', 'text', 'scroll'):
             if any(r['action'] == op and r['value'] == act['value'] and r['status'] in ALIVE for r in pending):

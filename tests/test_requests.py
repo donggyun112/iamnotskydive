@@ -21,6 +21,18 @@ async def answer(r, one, *texts):
     await r.read(one, arriving())
 
 
+class Moving(Page):
+    x = 0
+
+    async def screenshot(self, **_):
+        await asyncio.sleep(.005)
+        self.x = (self.x+40) % 1200
+        return jpg(self.x)
+
+    async def closer_look(self):
+        return jpg(self.x)
+
+
 class Replies(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.s = session()
@@ -68,7 +80,7 @@ class Replies(unittest.IsolatedAsyncioTestCase):
         class Saying(Terra):
             text = ''
 
-            async def reply(self, messages, number):
+            async def reply(self, messages, number, think=False):
                 yield self.text
         self.r.terra = Saying()
         for text, times, stop in (('tasks\n', 19, None), ('click\n', 1, None), ('', 30, None), ('tasks\n', 19, None), ('tasks\n', 1, 'blocked')):
@@ -80,7 +92,7 @@ class Replies(unittest.IsolatedAsyncioTestCase):
 
     async def test_looking_through_the_history_is_not_stuck_until_it_repeats(self):
         class Looking(Terra):
-            async def reply(self, messages, number):
+            async def reply(self, messages, number, think=False):
                 yield f'history item {item}\n'
         self.r.terra = Looking()
         for items, stop in ((range(1, 41), None), ([7]*19, None), ([7], 'blocked')):
@@ -107,21 +119,10 @@ class Replies(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_closer_look_does_not_wait_for_a_slow_reply(self):
         class Slow(Terra):
-            async def reply(self, messages, number):
+            async def reply(self, messages, number, think=False):
                 self.think = 1.5 if number == 3 else .02
                 async for line in super().reply(messages, number):
                     yield line
-
-        class Moving(Page):
-            x = 0
-
-            async def screenshot(self, **_):
-                await asyncio.sleep(.005)
-                self.x = (self.x+40) % 1200
-                return jpg(self.x)
-
-            async def closer_look(self):
-                return jpg(self.x)
 
         def prepare(s):
             s.page = Moving()
@@ -132,6 +133,27 @@ class Replies(unittest.IsolatedAsyncioTestCase):
         closer = next(x['t'] for x in trace(s, 'request') if x['reply'] == s.looked)
         self.assertLess(closer-asked, 400)
         self.assertLess(closer, third)
+
+    async def test_nothing_else_is_asked_while_a_reply_reasons(self):
+        thought = []
+
+        class Reasoning(Terra):
+            async def reply(self, messages, number, think=False):
+                self.think = .8 if think else .3
+                thought.extend([number] if think else [])
+                async for line in super().reply(messages, number):
+                    yield line
+
+        def prepare(s):
+            s.page = Moving()
+        s, r = await play(Reasoning('', '', '', 'think\n'), seconds=3, prepare=prepare)
+        s.trace.close()
+        self.assertEqual(len(thought), 1)
+        start = next(x['t'] for x in trace(s, 'request') if x['reply'] == thought[0])
+        end = next(x['t'] for x in trace(s, 'reply') if x['reply'] == thought[0])
+        others = [x['t'] for x in trace(s, 'request') if x['reply'] > thought[0]]
+        self.assertGreater(min(others), start+750)
+        self.assertGreaterEqual(min(others), end-5)
 
     async def test_a_reply_to_the_question_before_is_stale(self):
         s, r = self.s, self.r
@@ -229,7 +251,7 @@ class Asking(unittest.IsolatedAsyncioTestCase):
                 return jpg(100+150*self.shown)
 
         class Slow(Terra):
-            async def reply(self, messages, number):
+            async def reply(self, messages, number, think=False):
                 seen.append(page.shown)
                 await asyncio.sleep(1)  # longer than two of them
                 yield ''
@@ -281,7 +303,7 @@ class Asking(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_reply_that_broke_off_stays_in_the_conversation(self):
         class Broken(Terra):
-            async def reply(self, messages, number):
+            async def reply(self, messages, number, think=False):
                 async for line in super().reply(messages, number):
                     yield line
                 if number == 1:

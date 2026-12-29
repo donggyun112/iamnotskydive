@@ -93,6 +93,11 @@ press C taps one printable character C, and hold C keeps it down. For a shortcut
 press the character, then release. On a Mac, Meta is the Command key.
 text STRING inserts up to 500 characters of literal single-line text.
 inspect alone requests a higher-resolution screen.
+think alone requests the same, and time to reason before the next reply. All other replies after the first are written
+at once without reasoning, so whatever takes several steps of deduction or calculation comes out wrong in them.
+Send think before such a step, and again when results turn out wrong. Do not use it when timing matters.
+In the reply that follows, send all inputs that follow from the result, however many, and write the result
+in the screen line if later steps need it. No other request is made until that reply has come.
 sleep or sleep followed immediately by milliseconds is a relative delay starting when the executor reaches this command.
 sleep defaults to 32 ms. Use 0 through 10000 ms including fractions, e.g. sleep12.5.
 wait ABSOLUTE_MS uses an absolute session deadline in milliseconds, e.g. wait 2500.

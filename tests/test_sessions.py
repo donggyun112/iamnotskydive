@@ -37,7 +37,7 @@ class Model(Terra):
     async def close(self):
         pass
 
-    async def reply(self, messages, number, side=False):
+    async def reply(self, messages, number, side=False, think=False):
         if side:
             self.sides.append(messages)
             if not self.summary:
@@ -115,7 +115,7 @@ class Added(unittest.IsolatedAsyncioTestCase):
             return 'done it plays\n'
 
         class Slow(Model):
-            async def reply(self, messages, number, side=False):
+            async def reply(self, messages, number, side=False, think=False):
                 async for line in super().reply(messages, number, side):
                     await asyncio.sleep(.2 if number == 1 else 0)
                     yield line
