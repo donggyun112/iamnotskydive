@@ -14,7 +14,7 @@ REPEATS = 4  # the same line this many times in a row ends a reply
 TAPS = 40    # but a key may be meant that often, to erase or to step
 STUCK = 20  # replies in a row that say something and bring no input: the task is blocked. Empty ones only wait
 QUIET = 3    # seconds of silence after which speech that asked for nothing is over
-LEFT = 60    # and after the last input, if there was one. It may be waiting for a page to load
+LEFT = 60    # and after the last input or wait, if there was one. It may be waiting for a page to load
 
 
 @dataclass
@@ -32,6 +32,7 @@ class Reply:
     acted: bool = False   # it had a command, a note or an end
     planned: bool = False
     looked: bool = False  # it described the screen
+    waits: bool = False   # for something the user asked it to wait for
     text: str = ''
     request: list = field(default_factory=list)
     format_error: str = None
@@ -47,6 +48,7 @@ class Requests:
         self.stuck = 0        # see STUCK
         self.lookups = set()  # in the history since the last input. Only one asked for again gets nowhere
         self.told = 0         # how many of the user's messages the requests have
+        self.waited = None    # when the screen of the newest reply that waits was taken
 
     async def run(self):
         """Ask again and again until the task has ended. Never waits for a command to be carried out."""
@@ -164,17 +166,21 @@ class Requests:
             self.newest = reply.n
             s.format_error, s.only_planned = reply.format_error, reply.planned
             self.pace.replied(reply.acted)
+            if reply.waits:
+                self.waited = reply.frame.at
             if (s.spoken and not reply.acted and not s.stop and s.finished == len(s.history)
-                    and reply.frame.at-s.word_at > QUIET
-                    and (not s.history or reply.frame.at-max(s.word_at, s.started+s.history[-1].get('end_ms', 0)/1000) > LEFT)):
-                s.stop = 'quiet'
+                    and reply.frame.at-s.word_at > QUIET):
+                since = [s.started+s.history[-1].get('end_ms', 0)/1000] if s.history else []
+                since += [self.waited] if self.waited else []
+                if not since or reply.frame.at-max(s.word_at, *since) > LEFT:
+                    s.stop = 'quiet'
         self.conversation.answered(reply, moving=self.pace.overlapping)
         s.log('reply', reply=reply.n, commands=reply.count, error=reply.format_error)
         if reply.count:
             self.lookups.clear()
         new = reply.text.startswith('history') and reply.text not in self.lookups
         self.lookups.add(reply.text)
-        self.stuck = 0 if reply.count or reply.looked else self.stuck+(bool(reply.text) and not new)
+        self.stuck = 0 if reply.count or reply.looked or reply.waits else self.stuck+(bool(reply.text) and not new)
         if self.stuck >= STUCK and not s.stop:
             s.stop = 'blocked'
             s.log('blocked', reply=reply.n, last=reply.text[:200])
@@ -209,6 +215,7 @@ class Requests:
                 reply.acted = True
             reply.planned = lines.notes == {'plan'} and not reply.acted and not lines.last
             reply.looked = 'screen' in lines.notes
+            reply.waits = lines.line == 'wait'
             if lines.last:
                 await self.end(reply, lines.last)
         except Refused as error:

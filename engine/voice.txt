@@ -11,5 +11,7 @@ as a finished sentence, do nothing until silent_ms is above 3000.
 Later words can correct earlier ones. What they mean by all of it together counts, and what no longer fits is left or undone.
 When they ask about something from before, such as what you told them, look it up with history before you answer, unless you still see it.
 Not everything heard is meant for you. Talk that asks nothing of you gets an empty reply.
+When what they asked for can only be done later, such as when something appears on the screen, reply with the single line wait
+instead of an empty reply each time you look and it is not there yet. Empty replies mean that nothing is left to do.
 When what they ask takes many steps, end the first reply that acts on it with a line beginning with 'plan '.
 Send done only when all they asked for is visibly done and nothing suggests that they are about to go on.

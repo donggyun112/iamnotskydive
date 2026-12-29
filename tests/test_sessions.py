@@ -278,6 +278,14 @@ class Speech(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(time.monotonic()-began, 1.5)  # counted from the click
         self.assertEqual(words.rest('tell me what you think. clear the screen'), 'clear the screen')
 
+    async def test_a_reply_that_waits_keeps_the_task_open(self):
+        for left, end in ((9, 'done'), (.3, 'quiet')):  # an empty reply in between does not end it, a long row of them does
+            replies = ['wait\n']*3+['']*2+(['wait\n']*25+['done it appeared\n'] if left == 9 else ['']*30)
+            model = Model(*replies)
+            with (mock.patch('engine.requests.QUIET', .05), mock.patch('engine.requests.LEFT', left), mock.patch('engine.pace.RECHECK', .05)):
+                status, words = await self.talk(model, (0, 'when it appears open it'))
+            self.assertEqual(status, end)
+
     async def test_a_new_piece_keeps_what_was_decided_and_ends_a_wait(self):
         s = session()
         frame(s)
