@@ -18,13 +18,10 @@ import asyncio
 
 from .conversation import Conversation
 from .requests import Requests
-from .session import Session, letters
+from .session import SPOKEN, Session, letters
 from .summary import summarize
 from .terra import Terra
 from .viewer import follow, write_replay
-
-
-SPOKEN = 'Do what the user says. voice in the state holds it.'
 
 
 class Heard(str):
@@ -98,10 +95,8 @@ async def run(page, goal, out, viewer=None, words=None, named=None):
                 task.result()
         status = deciding.result()
         await s.queue.join()
-        if s.heard:
-            conversation.save(dict(said=s.heard, at_ms=s.ms(s.word_at)))
-            if status != 'quiet' or s.history:  # or the next task would do again what was done for it
-                words.done = words.heard
+        if s.heard and (status != 'quiet' or s.history):  # or the next task would do again what was done for it
+            words.done = words.heard
         return status
     except asyncio.CancelledError:
         status = 'stopped'
@@ -113,6 +108,8 @@ async def run(page, goal, out, viewer=None, words=None, named=None):
         for task in side:
             task.cancel()
         await asyncio.gather(*side, return_exceptions=True)
+        if s.heard:
+            conversation.save(dict(said=s.heard, at_ms=s.ms(s.word_at)))
         try:
             await asyncio.gather(s.release(), terra.close())
             await page.screenshot(path=s.out/'end.jpg')

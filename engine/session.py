@@ -29,6 +29,7 @@ ALIVE = ('queued', 'in flight', 'ACK')
 QUIET = ('move', 'sleep', 'wait', 'ink')  # these change nothing in an app
 BEFORE = 1.5, 1, .5  # seconds before the capture the model saw. What changed in each of these steps changes all the time
 SPOKE = 'the user has said something since'
+SPOKEN = 'Do what the user says. voice in the state holds it.'  # the goal while it is still being said
 HEARD = 1000  # characters of what the microphone heard that a request holds
 BEFORE_THAT = 300  # and of what was dealt with earlier
 

@@ -93,6 +93,24 @@ class Earlier(unittest.TestCase):
             found = self.look('history item '+ref)
             self.assertEqual((found['items'][0]['goal'], found['image']['type']), ('Play a video', 'input_image'))
 
+    def test_a_search_finds_what_an_earlier_session_said_and_what_was_spoken(self):
+        (self.folder(2)/'conversation.jsonl').unlink()
+        s = Session(Page(), 'x', self.folder(2))
+        chat = Conversation(s.out, engine.SPOKEN)
+        r = reply(s, 7, frame(s))
+        chat.ask(s, r, None, 10**6)
+        r.text = 'text1 white 24 5,5:Fine\n'*20+'text1 white 24 5,9:The first page is too full\n'
+        chat.answered(r)
+        chat.save(dict(said='read it and tell me what you think', at_ms=5))
+        s.trace.close()
+        found = self.look('history search too FULL')
+        self.assertEqual([(i['id'], i['goal']) for i in found['items']], [('session2/window0/item000007', 'read it and tell me what you think')])
+        self.assertIn('too full', found['items'][0]['output'])
+        self.assertEqual(self.look('history item '+found['items'][0]['id'])['items'][0]['output'], r.text)
+        self.assertEqual([w['goal'] for w in self.look('history windows')['sessions']], ['read it and tell me what you think', 'Play a video'])
+        self.assertEqual([w['session'] for w in self.look('history search what you think')['sessions']], ['session2'])
+        self.assertEqual(self.look('history search nowhere'), dict(items=[]))
+
     def test_only_sessions_can_be_named(self):
         for session in (3, 4, 99):
             self.assertEqual(self.look(f'history items session{session}'), dict(error='no such session'))

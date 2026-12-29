@@ -4,6 +4,10 @@ import re
 import sqlite3
 from contextlib import closing
 
+from .session import SPOKEN
+
+PAST = 20  # sessions that are listed and searched
+
 
 def look_up(folder, turns, goal, ask):
     """The answer the next request shows as task_result. A screen from the history comes back under 'image'."""
@@ -12,7 +16,8 @@ def look_up(folder, turns, goal, ask):
             return dict(sessions=windows(folder))
         if 'session' in ask:
             return earlier(folder, ask)
-        return history(turns, goal, ask['verb'], ask['text'])
+        found = history(turns, goal, ask['verb'], ask['text'])
+        return search(folder, ask['text'], found) if ask['verb'] == 'search' else found
     return memo(folder/'notes.sqlite3', ask)
 
 
@@ -26,13 +31,46 @@ def sessions(folder):
     return dict(enumerate(found, 1))
 
 
-def windows(folder):
-    """What the last 20 sessions were for and how they ended."""
-    rows = []
-    for number, past in sorted(sessions(folder).items(), reverse=True)[:20]:
+def goal_of(past):
+    """What was asked for in that session: the goal, or what the user said."""
+    with (past/'conversation.jsonl').open('rb') as f:
+        goal = json.loads(f.readline())['goal']
+        if goal != SPOKEN:
+            return goal[:256]
+        f.seek(max(f.tell(), f.seek(0, 2)-16384))
+        said = [json.loads(line)['said'] for line in f.read().splitlines() if line.startswith(b'{"said":')]
+        return said[-1][-256:] if said else goal
+
+
+def search(folder, query, found):
+    """Adds what the sessions before this one have of it, the newest first."""
+    query = query.casefold()
+    for number, past in sorted(sessions(folder).items(), reverse=True)[:PAST]:
+        if len(found['items']) >= 20:
+            break
         try:
+            goal = goal_of(past)
             with (past/'conversation.jsonl').open() as f:
-                goal = json.loads(f.readline())['goal']
+                rows = [(re.match(r'{"number":([0-9]+),', line), line.rpartition(',"reply":')[2]) for line in f]  # without the pictures
+            for number_of, reply in reversed(rows):
+                if number_of and query in (reply := json.loads(reply[:reply.rindex('}')])).casefold() and not reply.startswith('history'):
+                    start = max(0, min(reply.casefold().index(query)-100, len(reply)-256))  # so that the words are in it
+                    found['items'].append(dict(id=f'session{number}/window0/item{int(number_of[1]):06}', goal=goal, output=reply[start:start+256],
+                                               truncated=len(reply) > 256))
+        except (OSError, ValueError, KeyError):
+            continue  # it broke off
+    found['items'] = found['items'][:20]
+    if asked := [row for row in windows(folder) if query in (row['goal']+' '+row.get('result', '')).casefold()]:
+        found['sessions'] = asked
+    return found
+
+
+def windows(folder):
+    """What the last sessions were for and how they ended."""
+    rows = []
+    for number, past in sorted(sessions(folder).items(), reverse=True)[:PAST]:
+        try:
+            goal = goal_of(past)
             with (past/'trace.jsonl').open('rb') as f:
                 f.seek(max(0, f.seek(0, 2)-8192))
                 ending = [json.loads(line) for line in f.read().decode(errors='replace').splitlines()
@@ -40,7 +78,7 @@ def windows(folder):
         except (OSError, ValueError, KeyError):
             continue  # it broke off before its first request
         day, clock = past.name.split('-')[-2:]
-        row = dict(session=f'session{number}', started=f'{day[:4]}-{day[4:6]}-{day[6:]} {clock[:2]}:{clock[2:4]}', goal=goal[:256],
+        row = dict(session=f'session{number}', started=f'{day[:4]}-{day[4:6]}-{day[6:]} {clock[:2]}:{clock[2:4]}', goal=goal,
                    status=next((e['status'] for e in ending if e['event'] == 'end'), 'broken off'))
         if evidence := next((e.get('evidence') for e in ending if e['event'] == 'done'), None):
             row['result'] = evidence[:256]
@@ -53,13 +91,14 @@ def earlier(folder, ask):
     if not past or not (past/'conversation.jsonl').is_file():
         return dict(error='no such session')
     with (past/'conversation.jsonl').open() as f:
-        first, rows = json.loads(f.readline()), []
+        f.readline()
+        rows = []
         for line in f:
             try:
                 rows.append(json.loads(line))
             except ValueError:
                 break  # it broke off here
-    result = history([r for r in rows if 'number' in r], first['goal'], ask['verb'], ask['text'])
+    result = history([r for r in rows if 'number' in r], goal_of(past), ask['verb'], ask['text'])
     for item in result['items']:
         item['id'] = f"session{ask['session']}/window0/item{item['id']:06}"
     if ask['verb'] == 'items':
