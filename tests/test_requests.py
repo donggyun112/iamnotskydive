@@ -338,3 +338,40 @@ class Asking(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Spoken(unittest.IsolatedAsyncioTestCase):
+    async def test_a_stale_command_is_asked_about_at_once_on_a_still_screen(self):
+        def stale(_):
+            s.refuse(reply(s, 1), dict(action='click'), 'skipped', 'gone', stale=True)
+            return ''
+        s = None
+
+        def prepare(made):
+            nonlocal s
+            s = made
+        terra = Terra(stale)
+        await play(terra, 1, prepare)
+        self.assertEqual(len(terra.asked), 2)  # and after the empty reply to that one it rests
+        self.assertLess(terra.asked[1][0]-terra.asked[0][0], .3)
+        self.assertEqual(state(terra.asked[1][1])['command_results'][0]['code'], 'stale_context')
+
+    async def test_reasoning_about_the_old_request_holds_nothing_up(self):
+        class Slow(Terra):
+            async def reply(self, messages, number, think=False):
+                if think:
+                    self.asked.append((time.monotonic(), messages))
+                    s.hear('something else')
+                    await asyncio.sleep(9)
+                async for text in super().reply(messages, number):
+                    yield text
+        s = None
+
+        def prepare(made):
+            nonlocal s
+            s = made
+            s.page.closer_look = s.page.screenshot
+        terra = Slow('think\n', '', 'move5,5\nclick\n', 'done it\n')
+        _, r = await play(terra, 3, prepare)
+        self.assertEqual(([h['action'] for h in s.history], s.stop), (['move', 'click'], 'done'))
+        self.assertEqual(state(terra.asked[2][1])['user_messages'][0]['text'], 'something else')

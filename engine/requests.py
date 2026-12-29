@@ -8,7 +8,7 @@ from .commands import Lines
 from .notes import look_up
 from .pace import LANES, Pace
 from .screen import Frame
-from .session import Duplicate, Refused, Stale
+from .session import SPOKE, Duplicate, Refused, Stale
 
 REPEATS = 4  # the same line this many times in a row ends a reply
 TAPS = 40    # but a key may be meant that often, to erase or to step
@@ -49,7 +49,7 @@ class Requests:
     async def run(self):
         """Ask again and again until the task has ended. Never waits for a command to be carried out."""
         s, pace = self.s, self.pace
-        active = set()
+        active = {}  # the request each of these tasks is about
         measuring = newest = None
         sent = asked_at = measured = came = last = 0
         try:
@@ -58,16 +58,17 @@ class Requests:
                     measuring.result()
                     measuring = None
                 for task in [t for t in active if t.done()]:
-                    active.remove(task)
+                    del active[task]
                     task.result()
                 if s.stop:
                     return s.stop
+                current = [t for t, n in active.items() if not s.outdated(n) and n != s.cut]  # the others can do nothing more
                 pace.update(s)
                 if s.frames and s.frames[-1] is not newest:
                     newest, came = s.frames[-1], time.monotonic()
                 if s.detail:
-                    if len(active) >= (LANES if pace.overlapping else 1):
-                        await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
+                    if len(current) >= (LANES if pace.overlapping else 1):
+                        await asyncio.wait(current, return_when=asyncio.FIRST_COMPLETED)
                         continue
                     s.detail_next = True
                     while s.detail_next and not s.stop:  # taken once the inputs before it have ended
@@ -81,9 +82,10 @@ class Requests:
                 paused = s.thinking or any(r['action'] == 'wait' for r in s.history[s.finished:])
                 said = len(s.said) > self.told  # goes out at once, whatever is under way
                 news = pace.news(s, last)  # may be gone again before the reply under way has ended
-                free = len(active) < (LANES if overlapping or said or news else 1) and (not overlapping or s.detail or time.monotonic() >= sent+gap)
+                free = (len(active) < LANES and (overlapping or said or news or not current)
+                        and (not overlapping or s.detail or time.monotonic() >= sent+gap))
                 frame = None
-                if free and (said or not paused) and (s.detail or said or not pace.resting(asked_at)):
+                if free and (said or not paused) and (s.detail or said or s.again or not pace.resting(asked_at)):
                     frame = self.next_frame(last)
                 # The next screen is closer than this one is old. Sending this one only adds delay.
                 if overlapping and frame and not s.detail and time.monotonic() > came+.02:
@@ -99,10 +101,11 @@ class Requests:
                 pace.observing_since = None
                 s.log('request', reply=s.asked+1, frame=frame.n, under_way=len(active), pace='track' if overlapping else 'work',
                       interval_ms=round(1000*gap) if overlapping else None)
-                active.add(asyncio.create_task(self.one(*self.ask(frame))))
+                task = asyncio.create_task(self.one(*self.ask(frame)))
+                active[task] = s.asked
         finally:
             if measuring:
-                active.add(measuring)
+                active[measuring] = None
             for task in active:
                 task.cancel()
             await asyncio.gather(*active, return_exceptions=True)
@@ -118,6 +121,7 @@ class Requests:
     def ask(self, frame):
         s = self.s
         s.asked += 1
+        s.again = False
         reply = Reply(n=s.asked, frame=frame, boundary=frame.finished, prior=len(s.history), closer=s.detail,
                       unseen=self.pace.overlapping and frame.finished < len(s.history))
         if s.detail:
@@ -142,6 +146,8 @@ class Requests:
                 raise
             s.log('reply_lost', reply=reply.n)
             await asyncio.sleep(self.lost)
+            if not reply.text and s.outdated(reply.n):
+                return
             if not reply.text:
                 self.answer, s.detail = self.answer or answer, s.detail or reply.closer
                 s.think = s.think or reply.think
@@ -240,8 +246,8 @@ class Requests:
         if act['action'] == 'done':
             if reply.unseen:
                 raise Refused('completion needs a post-input observation')
-            if s.said and reply.n <= s.said[-1]['after']:
-                raise Refused('the user has said something since')
+            if s.outdated(reply.n):
+                raise Refused(SPOKE)
             s.admit(reply, act)
         else:
             if s.stop or reply.n < max(s.newest, self.newest) or self.answer is not None:

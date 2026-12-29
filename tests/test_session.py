@@ -138,6 +138,45 @@ class Carrying(unittest.IsolatedAsyncioTestCase):
                 s.admit(after, act)
         self.assertEqual([h['status'] for h in s.history[-2:]], ['ACK', 'ACK'])
 
+    async def test_what_was_decided_before_the_user_spoke_is_dropped(self):
+        s = session()
+        s.page.slow = .02
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            for act in (move(10), CLICK, dict(action='sleep', value=9000), move(20), dict(action='key', value='7'), RELEASE):
+                s.admit(r, act)
+            while s.history[2]['status'] != 'in flight':
+                await asyncio.sleep(.001)
+            s.hear('something else')
+            await asyncio.wait_for(s.queue.join(), 1)  # the pause is over too
+        self.assertEqual([h['status'] for h in s.history], ['ACK', 'ACK', 'ACK', 'ACK', 'superseded', 'ACK'])
+        self.assertEqual([x['stale'] for x in s.refused], [True])
+        with self.assertRaises(Stale):
+            s.admit(r, CLICK)
+        s.owner = None
+        after = reply(s, 2, frame(s, 2))
+        async with working(s):
+            s.admit(after, CLICK)
+        self.assertEqual(s.history[-1]['status'], 'ACK')
+
+    async def test_a_drag_under_way_ends_where_it_was_going_when_the_user_speaks(self):
+        s = session()
+        s.page.slow = .02
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            for act in (move(10), dict(action='drag', button='left'), move(90)):
+                s.admit(r, act)
+            while not s.held_buttons:
+                await asyncio.sleep(.001)
+            s.hear('something else')
+            for act in (move(200), RELEASE):  # still arriving
+                s.admit(r, act)
+            with self.assertRaises(Stale):
+                s.admit(r, CLICK)
+        self.assertEqual(({h['status'] for h in s.history}, s.cursor, s.held_buttons), ({'ACK'}, s.history[3]['target'], set()))
+
     async def test_text_outside_a_field_is_typed_and_reported(self):
         s = session()
         s.page.focused = False

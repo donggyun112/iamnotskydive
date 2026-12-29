@@ -26,6 +26,7 @@ SEEN = .5     # seconds a click waits at the most for a capture taken after the 
 EFFECT = 1.5  # seconds after a click or key in which a change of the scene is its effect. In a quiz the next question came .7 to 1.2 s
 #             later, with an empty screen before it, and replies about the empty one gave the last answer again
 ALIVE = ('queued', 'in flight', 'ACK')
+SPOKE = 'the user has said something since'
 
 TEXT_FIELD = """()=>{
   let e=document.activeElement;
@@ -89,10 +90,12 @@ class Session:
         # decisions
         self.stop = None
         self.said = []            # what the user added while the task ran
+        self.spoke = asyncio.Event()  # ends a pause under way
         self.owner = None         # the reply whose commands are being admitted
         self.asked = 0            # newest request
         self.newest = 0           # newest reply that had a command admitted
         self.refused = []         # commands that were not admitted
+        self.again = False        # one of them was stale, and no request since says so
         self.repeated = {}        # since the last admitted one: the newest refusal of each command and how many
         self.format_error = None  # what stopped the newest reply
         self.only_planned = False  # the newest reply was a plan without a command
@@ -102,8 +105,25 @@ class Session:
         return round(((time.monotonic() if at is None else at)-self.started)*1000)
 
     def hear(self, text):
+        """What was decided before the user said this no longer counts. A drag under way still ends where it was going."""
         self.said.append(dict(at_ms=self.ms(), text=text, after=self.asked))  # requests up to that one do not have it
         self.log('said', length=len(text))
+        self.thinking = None  # nobody waits for the reasoning about the old request
+        dropped, held = {}, bool(self.held_buttons or self.held_keys)
+        for row in self.history[self.finished:]:
+            if row['status'] == 'queued' and row['action'] not in ('move', 'release') and not held:
+                row['status'] = 'superseded'
+                dropped.setdefault(row['reply'], row)
+            elif row['status'] in ALIVE and row['action'] in ('drag', 'hold', 'release'):
+                held = row['action'] != 'release'
+        for number, row in dropped.items():
+            self.refuse(SimpleNamespace(n=number), row, 'skipped', SPOKE+', so the rest of the commands were not carried out', stale=True)
+        self.spoke.set()
+        self.spoke = asyncio.Event()
+
+    def outdated(self, number):
+        """Whether that request went out before the newest thing the user said."""
+        return bool(self.said) and number <= self.said[-1]['after']
 
     def log(self, event, **data):
         if not self.trace.closed:
@@ -178,6 +198,7 @@ class Session:
         row = dict(reply=reply.n, action=act['action'], status=status, reason=reason, stale=stale,
                    told=max(reply.n, self.asked))  # a slower reply may end after another request was already sent
         self.refused.append(row)
+        self.again = self.again or stale
         self.log('refused', **row)
         if status == 'withheld':
             key = json.dumps(act, sort_keys=True)
@@ -236,6 +257,8 @@ class Session:
             raise Refused('observe queued gestures before extending this sequence')
         if self.stop:
             raise Refused('the task has ended')
+        if self.outdated(reply.n) and act['action'] != 'release' and not (self.dragging() or self.held_keys):
+            raise Stale(SPOKE)
         if self.thinking and reply.n < self.thinking and act['action'] != 'release':
             raise Stale('you asked for time to reason, and the reply to that is under way')
         if self.cut == reply.n and act['action'] != 'release':
@@ -345,9 +368,10 @@ class Session:
     async def execute(self):
         while True:
             row = await self.queue.get()
-            await self.see_first(row)
+            if row['status'] != 'superseded':
+                await self.see_first(row)
             previous = self.history[row['step']-2]['status'] if row['step'] > 1 else 'ACK'
-            if self.outlived(row):
+            if row['status'] != 'superseded' and self.outlived(row):
                 row['status'] = 'superseded'
             if previous != 'ACK' and (row['needs_previous'] or row['follows'] and row['action'] != 'release'):
                 row['status'] = 'superseded'
@@ -434,9 +458,14 @@ class Session:
         elif op == 'scroll':
             await mouse.wheel(0, value)
         elif op == 'sleep':
-            await asyncio.sleep(value/1000)
+            await self.pause(value/1000)
         elif op == 'wait':
-            await asyncio.sleep(max(0, self.started+value/1000-time.monotonic()))
+            await self.pause(self.started+value/1000-time.monotonic())
+
+    async def pause(self, seconds):
+        """Over at once when the user says something."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self.spoke.wait(), max(0, seconds))
 
     async def move(self, target):
         # Without a button down only the destination matters. A drag passes through the points between.
