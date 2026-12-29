@@ -33,13 +33,13 @@ async def hear(s, conversation, words):
         conversation.save(dict(said=text, at_ms=s.said[-1]['at_ms']))
 
 
-async def run(page, goal, out, viewer=None, words=None):
+async def run(page, goal, out, viewer=None, words=None, named=None):
     """Work on the goal until the model says it is done. Everything that happened is written to the folder `out`.
-    `words` is a queue of what the user adds meanwhile.
+    `words` is a queue of what the user adds meanwhile. `named` is called with each step of the plan it comes to.
 
     Returns 'done', or 'blocked' when the model gets nowhere. An error of the page or the service is raised after the inputs were released and the records written."""
     s = Session(page, goal, out)
-    conversation, terra = Conversation(out, goal), Terra()
+    conversation, terra = Conversation(out, goal, named), Terra()
     page.on('download', s.download)
     page.on('filechooser', lambda chooser: chooser.set_files([]))  # no file of the user's ever reaches the page
     status, side = 'failed', []

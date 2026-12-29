@@ -39,6 +39,11 @@ def folder():
     return out
 
 
+def name(step):
+    """The field shows it."""
+    print('task', step, flush=True)
+
+
 async def play(goal, seconds, listening):
     """One session for each request. What comes just as one ends is the next request."""
     words = asyncio.Queue()
@@ -48,10 +53,12 @@ async def play(goal, seconds, listening):
         try:
             async with asyncio.timeout(seconds):
                 while True:
-                    status = await engine.run(screen, goal, folder(), words=words)
+                    status = await engine.run(screen, goal, folder(), words=words, named=name if listening else None)
                     if words.empty():
                         return status
                     goal = words.get_nowait()
+                    if listening:
+                        name('')  # it has no plan yet
         except TimeoutError:
             return 'stopped'
         finally:

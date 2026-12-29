@@ -1,15 +1,23 @@
 """A small field that floats over the screen. Enter starts the goal in a process of its own, the button stops it.
-What is entered meanwhile goes to the work under way."""
+What is entered meanwhile goes to the work under way. Below the field turns a small flower until the work has a plan, then
+the step it is at is named there."""
+import math
 import os
 import signal
 import subprocess
 
 import objc
-from AppKit import (NSApplication, NSButton, NSColor, NSFont, NSImage, NSMenu, NSMenuItem, NSPanel, NSScreen, NSFloatingWindowLevel,
-                    NSTextField, NSTimer, NSView, NSVisualEffectView)
+import Quartz
+from AppKit import (NSApplication, NSAttributedString, NSBezierPath, NSButton, NSColor, NSFont, NSFontAttributeName,
+                    NSForegroundColorAttributeName, NSImage, NSMenu, NSMenuItem, NSPanel, NSScreen, NSFloatingWindowLevel,
+                    NSTextAlignmentCenter, NSTextField, NSTimer, NSView, NSVisualEffectView, NSWorkspace)
 from Foundation import NSDistributedNotificationCenter, NSObject
 
-WIDTH, HEIGHT = 320, 36
+WIDTH, HEIGHT = 240, 36
+FLOWER = 32          # size of what turns below the field
+PETAL, REACH = 6.5, 7.6  # radius of its six petals, and how far out they are
+NAME, GAP = 28, 6    # height of the name of the step, and its distance from the field
+RING = 3             # the blue line around the field while it takes typing
 HINT = 'Control computer'
 OPENED = 'iamnotskydive.bar.opened'
 
@@ -18,26 +26,119 @@ class Panel(NSPanel):
     def canBecomeKeyWindow(self):
         return True  # a window without a title bar takes no typing otherwise
 
+    def _hasActiveAppearance(self):
+        return True  # macOS draws the bright edge of glass only then. Without this private method just the edge is missing
 
-def background():
+
+class Flower(NSView):
+    """Says that work is under way."""
+    def grow(self):
+        try:
+            glass, fuse = (objc.lookUpClass(n) for n in ('NSGlassEffectView', 'NSGlassEffectContainerView'))
+        except objc.nosuchclass_error:
+            glass = fuse = None
+        box = NSView.alloc().initWithFrame_(self.bounds())
+        self.petals = []
+        for radius in [PETAL]*6+[REACH+1]:  # the last one is the middle
+            petal = (glass or NSView).alloc().initWithFrame_(((0, 0), (2*radius, 2*radius)))
+            if glass:
+                petal.setCornerRadius_(radius)
+            else:
+                petal.setWantsLayer_(True)
+                petal.layer().setCornerRadius_(radius)
+                petal.layer().setBackgroundColor_(NSColor.grayColor().CGColor())
+            box.addSubview_(petal)
+            self.petals.append((petal, radius))
+        if fuse:  # shapes that touch become one piece of glass
+            whole = fuse.alloc().initWithFrame_(self.bounds())
+            whole.setSpacing_(2)
+            whole.setContentView_(box)
+            box = whole
+        self.addSubview_(box)
+        self.angle = 0
+        self.turn_(None)
+        if not NSWorkspace.sharedWorkspace().accessibilityDisplayShouldReduceMotion():
+            NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(1/30, self, 'turn:', None, True)
+        self.setToolTip_('Working')
+        self.setAccessibilityElement_(True)
+        self.setAccessibilityRole_('AXImage')
+        self.setAccessibilityLabel_('Working')
+
+    def turn_(self, timer):
+        if timer and self.isHidden():
+            return
+        self.angle += math.tau/8/30  # once in 8 seconds
+        for i, (petal, radius) in enumerate(self.petals):
+            angle, far = self.angle+math.tau*i/6, REACH if i < 6 else 0
+            petal.setFrameOrigin_((FLOWER/2+far*math.sin(angle)-radius, FLOWER/2+far*math.cos(angle)-radius))
+
+
+def background(width=WIDTH, height=HEIGHT):
     """Liquid Glass where macOS has it, the older blur before that."""
-    frame = ((0, 0), (WIDTH, HEIGHT))
+    frame = ((0, 0), (width, height))
     try:
         glass = objc.lookUpClass('NSGlassEffectView').alloc().initWithFrame_(frame)
-        glass.setCornerRadius_(HEIGHT/2)
+        glass.setCornerRadius_(height/2)
         return glass
     except objc.nosuchclass_error:
         blur = NSVisualEffectView.alloc().initWithFrame_(frame)
         blur.setMaterial_(13)  # HUD window
         blur.setState_(1)      # also while another app is active
         blur.setWantsLayer_(True)
-        blur.layer().setCornerRadius_(HEIGHT/2)
+        blur.layer().setCornerRadius_(height/2)
         blur.layer().setMasksToBounds_(True)
         return blur
 
 
-def symbol(name):
-    return NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, None)
+def put(back, content):
+    back.setContentView_(content) if hasattr(back, 'setContentView_') else back.addSubview_(content)
+
+
+def shimmer(label):
+    """A darker band passes over the words while the work goes on."""
+    label.setWantsLayer_(True)
+    if NSWorkspace.sharedWorkspace().accessibilityDisplayShouldReduceMotion():
+        return
+    size, band = label.frame().size, Quartz.CAGradientLayer.layer()
+    band.setFrame_(((-size.width, 0), (3*size.width, size.height)))
+    band.setStartPoint_((0, .5))
+    band.setEndPoint_((1, .5))
+    band.setColors_([Quartz.CGColorCreateGenericGray(1, a) for a in (1, 1, .4, 1, 1)])
+    band.setLocations_([0, .35, .5, .65, 1])
+    sweep = Quartz.CABasicAnimation.animationWithKeyPath_('transform.translation.x')
+    sweep.setFromValue_(-size.width)
+    sweep.setToValue_(size.width)
+    sweep.setDuration_(2)
+    sweep.setRepeatCount_(math.inf)
+    sweep.setRemovedOnCompletion_(False)
+    band.addAnimation_forKey_(sweep, 'sweep')
+    label.layer().setMask_(band)
+
+
+def picture(draw):
+    """An icon of 24 by 24 points in the colour of its button."""
+    def paint(rect):
+        draw()
+        return True
+    image = NSImage.imageWithSize_flipped_drawingHandler_((24, 24), False, paint)
+    image.setTemplate_(True)
+    return image
+
+
+def microphone():
+    line = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(((9.25, 9.75), (5.5, 9)), 2.75, 2.75)
+    line.moveToPoint_((6.9, 12.6))
+    line.curveToPoint_controlPoint1_controlPoint2_((12, 7.6), (6.9, 9.4), (9.1, 7.6))
+    line.curveToPoint_controlPoint1_controlPoint2_((17.1, 12.6), (14.9, 7.6), (17.1, 9.4))
+    line.moveToPoint_((12, 7.6))
+    line.lineToPoint_((12, 5.4))
+    line.setLineWidth_(1.2)
+    line.setLineCapStyle_(1)
+    line.stroke()
+
+
+def square():
+    NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(((7.5, 7.5), (9, 9)), 2, 2).fill()
 
 
 class Bar(NSObject):
@@ -46,43 +147,101 @@ class Bar(NSObject):
         self.stopping = self.leaving = False
         area = NSScreen.screens()[0].visibleFrame()  # the screen the engine works on
         self.panel = Panel.alloc().initWithContentRect_styleMask_backing_defer_(
-            ((area.origin.x+(area.size.width-WIDTH)/2, area.origin.y+area.size.height-HEIGHT-56), (WIDTH, HEIGHT)),
+            ((area.origin.x+(area.size.width-WIDTH)/2-RING, area.origin.y+area.size.height-HEIGHT-56-RING),
+             (WIDTH+2*RING, HEIGHT+2*RING)),
             128, 2, False)  # takes typing without making this the active app
         self.panel.setLevel_(NSFloatingWindowLevel)
         self.panel.setCollectionBehavior_(1 | 16 | 256)  # on every space, in place, also over full-screen apps
         self.panel.setOpaque_(False)
         self.panel.setBackgroundColor_(NSColor.clearColor())
+        self.panel.setHasShadow_(False)  # it would draw a hard dark line around the glass
         self.panel.setHidesOnDeactivate_(False)
         self.panel.setMovableByWindowBackground_(True)
 
-        self.field = NSTextField.alloc().initWithFrame_(((16, 8), (WIDTH-60, 20)))
+        self.field = NSTextField.alloc().initWithFrame_(((12, 9), (WIDTH-50, 18)))
         self.field.setBordered_(False)
         self.field.setDrawsBackground_(False)
         self.field.setFocusRingType_(1)
-        self.field.setFont_(NSFont.systemFontOfSize_weight_(14, .3))
+        self.font = NSFont.systemFontOfSize_weight_(13, .23)
+        self.field.setFont_(self.font)
         self.field.cell().setScrollable_(True)
         self.field.cell().setSendsActionOnEndEditing_(False)  # Enter only
         self.field.setTarget_(self)
         self.field.setAction_('start:')
-        self.button = NSButton.alloc().initWithFrame_(((WIDTH-38, 6), (24, 24)))
-        self.button.setBordered_(False)
-        self.button.setTarget_(self)
-        self.button.setAction_('press:')
+        self.mic, self.halt = (NSButton.alloc().initWithFrame_(((0, 6), (24, 24))) for _ in range(2))
+        for button, name, tip, action in ((self.mic, microphone, 'Dictate', 'dictate:'), (self.halt, square, 'Stop', 'stop:')):
+            button.setBordered_(False)
+            button.setImage_(picture(name))
+            button.setToolTip_(tip)
+            button.setAccessibilityLabel_(tip)
+            button.setTarget_(self)
+            button.setAction_(action)
+        self.mic.setContentTintColor_(NSColor.labelColor())
+        self.halt.setFrameOrigin_((WIDTH-30, 6))
+        self.halt.setWantsLayer_(True)
+        self.halt.layer().setCornerRadius_(12)
+        self.halt.layer().setBackgroundColor_(NSColor.whiteColor().CGColor())
+        self.halt.setContentTintColor_(NSColor.blackColor())
 
         content = NSView.alloc().initWithFrame_(((0, 0), (WIDTH, HEIGHT)))
-        content.addSubview_(self.field)
-        content.addSubview_(self.button)
-        back = background()
-        back.setContentView_(content) if hasattr(back, 'setContentView_') else back.addSubview_(content)
-        self.panel.setContentView_(back)
+        for view in (self.field, self.mic, self.halt):
+            content.addSubview_(view)
+        self.back = background()
+        put(self.back, content)
+        self.name = NSTextField.labelWithString_('')
+        self.name.setFont_(NSFont.systemFontOfSize_weight_(12, .3))
+        self.name.setAlignment_(NSTextAlignmentCenter)
+        self.name.cell().setLineBreakMode_(4)  # an ellipsis at the end
+        self.named = background(WIDTH, NAME)
+        self.words = NSView.alloc().initWithFrame_(((0, 0), (WIDTH, NAME)))
+        self.words.addSubview_(self.name)
+        put(self.named, self.words)
+        self.flower = Flower.alloc().initWithFrame_(((RING+(WIDTH-FLOWER)/2, 0), (FLOWER, FLOWER)))
+        self.flower.grow()
+        self.ring = NSView.alloc().initWithFrame_(((0, 0), (WIDTH+2*RING, HEIGHT+2*RING)))
+        self.ring.setWantsLayer_(True)
+        self.ring.layer().setCornerRadius_(HEIGHT/2+RING)
+        self.ring.layer().setBorderWidth_(RING)
+        root = NSView.alloc().initWithFrame_(((0, 0), (WIDTH, HEIGHT)))
+        for view in (self.ring, self.back, self.named, self.flower):
+            root.addSubview_(view)
+        self.panel.setContentView_(root)
+        self.panel.setDelegate_(self)
         self.show_(HINT)
         self.panel.orderFrontRegardless()
 
     def show_(self, hint):
-        working = bool(self.work)
-        self.field.setPlaceholderString_(hint)
-        self.button.setImage_(symbol('stop.fill' if working else 'mic'))
-        self.button.setToolTip_('Stop' if working else 'Dictate')
+        """The field, and while it works the flower or the name of the step below it."""
+        working, named = bool(self.work), bool(self.name.stringValue())
+        self.field.setPlaceholderAttributedString_(NSAttributedString.alloc().initWithString_attributes_(
+            hint, {NSFontAttributeName: self.font, NSForegroundColorAttributeName: NSColor.labelColor().colorWithAlphaComponent_(.75)}))
+        self.field.setFrameSize_((WIDTH-(76 if working else 46), 18))
+        self.mic.setFrameOrigin_((WIDTH-(60 if working else 30), 6))
+        self.halt.setHidden_(not working)
+        self.flower.setHidden_(named or not working)
+        self.named.setHidden_(not named or not working)
+        self.glow()
+        wide = min(WIDTH, self.name.intrinsicContentSize().width+28)
+        self.named.setFrame_(((RING+(WIDTH-wide)/2, FLOWER-NAME), (wide, NAME)))
+        self.words.setFrame_(((0, 0), (wide, NAME)))
+        self.name.setFrame_(((12, 6), (wide-24, 16)))
+        shimmer(self.name)
+        below = FLOWER+GAP-RING if working else 0
+        self.ring.setFrameOrigin_((0, below))
+        self.back.setFrameOrigin_((RING, below+RING))
+        old = self.panel.frame()
+        height = HEIGHT+2*RING+below
+        self.panel.setFrame_display_(((old.origin.x, old.origin.y+old.size.height-height), (WIDTH+2*RING, height)), True)
+
+    def glow(self):
+        colour = NSColor.keyboardFocusIndicatorColor() if self.panel.isKeyWindow() else NSColor.clearColor()
+        self.ring.layer().setBorderColor_(colour.CGColor())
+
+    def windowDidBecomeKey_(self, note):
+        self.glow()
+
+    def windowDidResignKey_(self, note):
+        self.glow()
 
     def start_(self, sender):
         words = ' '.join(self.field.stringValue().split())
@@ -90,9 +249,12 @@ class Bar(NSObject):
             return  # while it stops, the words stay in the field
         if not self.tell(words):
             self.work = subprocess.Popen([*self.command, '--', words], start_new_session=True,  # Ctrl+C reaches it through stop
-                                         stdin=subprocess.PIPE, text=True, encoding='utf-8')
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf-8')
+            os.set_blocking(self.work.stdout.fileno(), False)
+            self.heard = b''
+            self.name.setStringValue_('')
         self.field.setStringValue_('')
-        self.show_(words)
+        self.show_(HINT)
         self.panel.orderOut_(None)  # gives the keyboard back
         self.panel.orderFrontRegardless()
 
@@ -108,22 +270,44 @@ class Bar(NSObject):
         except BrokenPipeError:
             return False
 
-    def press_(self, sender):
-        if self.work:
-            self.stop()
-        else:
-            self.panel.makeKeyWindow()
-            self.panel.makeFirstResponder_(self.field)
-            NSApplication.sharedApplication().sendAction_to_from_('startDictation:', None, self)
+    def dictate_(self, sender):
+        self.panel.makeKeyWindow()
+        self.panel.makeFirstResponder_(self.field)
+        NSApplication.sharedApplication().sendAction_to_from_('startDictation:', None, self)
+
+    def stop_(self, sender):
+        self.stop()
 
     def stop(self):
         if self.work and not self.stopping:
             self.stopping = True
             self.work.send_signal(signal.SIGINT)  # once, so that it can let go of the mouse
 
+    @objc.python_method
+    def hear(self):
+        """A line of the work beginning with 'task ' names the step it is at, or none yet. The others go to the terminal."""
+        try:
+            while part := os.read(self.work.stdout.fileno(), 65536):
+                self.heard += part
+        except BlockingIOError:
+            pass
+        *lines, self.heard = self.heard.split(b'\n')
+        for line in lines:
+            line = line.decode(errors='replace')
+            if line.startswith('task '):
+                self.name.setStringValue_(line[5:])
+                self.named.setToolTip_(line[5:])
+                self.show_(HINT)
+            else:
+                print(line, flush=True)
+
     def look_(self, timer):
-        if self.work and self.work.poll() is not None:
+        ended = self.work and self.work.poll() is not None  # before the last lines are read
+        if self.work:
+            self.hear()
+        if ended:
             hint = 'Stopped' if self.stopping else {0: 'Done', 2: 'Blocked'}.get(self.work.returncode, 'Not finished')
+            self.work.stdout.close()
             self.work, self.stopping = None, False
             self.show_(hint)
         if self.leaving and not self.work:

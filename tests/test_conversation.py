@@ -25,6 +25,15 @@ class Requests(unittest.TestCase):
         self.assertIn('first screen of the task', self.ask(1)[-1]['content'][-1]['text'])
         self.assertNotIn('first screen of the task', self.ask(2)[-1]['content'][-1]['text'])
 
+    def test_the_step_it_is_at_is_told_once(self):
+        told = []
+        self.chat.named = told.append
+        for n, text in enumerate(('move1,1\n', 'click\nplan 1. Open 2048. 2. Reach 2048. 3. Check it.\n', 'screen Game open. finished 1\n',
+                                  'move2,2\n', 'screen Won. finished 1-2\n', 'screen Checked. finished 1-3\n',
+                                  'plan Start again\n'), 1):
+            self.ask(n, text)
+        self.assertEqual(told, ['Open 2048', 'Reach 2048', 'Check it', 'Start again'])
+
     def test_a_stale_command_comes_with_its_reason(self):
         r = reply(self.s, 1, frame(self.s, 1))
         self.s.refuse(r, dict(action='key', key='r'), 'skipped', 'the reason', stale=True)

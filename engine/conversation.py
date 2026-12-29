@@ -6,6 +6,7 @@ import io
 import json
 import math
 import os
+import re
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -201,8 +202,9 @@ def fit(events, limit, same=(), empty=()):
 
 
 class Conversation:
-    def __init__(self, folder, goal):
+    def __init__(self, folder, goal, named=None):
         self.folder = Path(folder)
+        self.named, self.at = named, ''  # who is told of each step the work comes to, and the last one told
         self.events = []   # what requests contain, in the order it happened
         self.unseen = []   # replies that ended since the last request
         self.turns = []    # every exchange in full, for history
@@ -261,6 +263,28 @@ class Conversation:
         """The newest plan line, however long ago it was written."""
         return next((line for t in reversed(self.turns) for line in t['reply'].splitlines() if line.startswith('plan')), None)
 
+    def step(self):
+        """The first step of the newest plan that is not finished yet, the last one when all are."""
+        plans = [t for t in self.turns if has_plan(dict(role='assistant', content=t['reply']))]
+        plan = max(plans, key=lambda t: t['number'], default=None)  # an earlier reply can arrive later
+        if not plan:
+            return ''
+        line = next(line for line in plan['reply'].splitlines() if line.startswith('plan'))
+        rest, steps = line[4:].lstrip(': '), []
+        while mark := re.search(rf'(?:^|\s){len(steps)+1}[.)]\s+', rest):  # in order, so that no other number counts as one
+            if steps:
+                steps[-1] = rest[:mark.start()]
+            rest = rest[mark.end():]
+            steps.append(rest)
+        finished = set()
+        for t in self.turns:
+            if t['number'] >= plan['number']:
+                for numbers in re.findall(r'\bfinished ([0-9][0-9, -]*)', t['reply']):
+                    for first, last in re.findall(r'([0-9]{1,3})(?:-([0-9]{1,3}))?', numbers):
+                        finished.update(range(int(first), int(last or first)+1))
+        left = [s for n, s in enumerate(steps, 1) if n not in finished]
+        return (left or steps[-1:] or [rest])[0].strip().rstrip('.')
+
     def summarized(self, summary, through):
         self.summary, self.through, self.untold = summary, through, True
         self.save(dict(summary=summary, through=through))
@@ -280,3 +304,6 @@ class Conversation:
         turn = dict(number=reply.n, frame=reply.frame.n, request=reply.request, reply=reply.text)
         self.turns.append(turn)
         self.save(turn)
+        if self.named and (step := self.step()) != self.at:
+            self.at = step
+            self.named(step)
