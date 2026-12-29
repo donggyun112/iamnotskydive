@@ -7,6 +7,10 @@ KEYS = ('Enter', 'Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDo
         'Delete', 'Home', 'End', 'PageUp', 'PageDown', 'ctrl+z', 'ctrl+a', 'ctrl+y', 'ctrl+shift+z', 'ctrl+shift+a')
 HOLDS = MODIFIERS + tuple(k for k in KEYS if '+' not in k)
 
+COLORS = dict(red='FF3B30', orange='FF9500', yellow='FFCC00', green='34C759', cyan='32ADE6', blue='007AFF', purple='AF52DE',
+              pink='FF2D55', white='FFFFFF', black='000000', gray='8E8E93')
+TEXT, PEN, ERASER = 28, 6, 40  # pixels, when the model names no size
+
 FORMAT = ("Send commands first, one per line, or an empty response. No preamble or Markdown. "
           "For movement use move<column>,<row> "
           "with each placeholder including its brackets replaced by an unsigned pixel integer. "
@@ -53,7 +57,43 @@ def move(line, size):
     return dict(action='move', x=min(int(match[1]), size[0]-1), y=min(int(match[2]), size[1]-1), size=tuple(size))
 
 
+def color(name):
+    """Red, green, blue and alpha from 0 to 1."""
+    code = COLORS.get(name.lower()) or name[1:]
+    if name.lower() not in COLORS and not re.fullmatch(r'#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})', name):
+        raise ValueError('expected a color: '+', '.join(COLORS)+', #RRGGBB or #RRGGBBAA')
+    return [int(code[k:k+2], 16)/255 for k in range(0, len(code), 2)]+[1]*(len(code) == 6)
+
+
+def ink(line, size):
+    """Text and drawings over the screen. None if the line is something else."""
+    op, _, rest = line.partition(' ')
+    if line == 'clear':
+        item = dict(tool='clear')
+    elif op == 'bg' and (match := re.fullmatch(r'on(?: +(\S+))?|off', rest)):
+        item = dict(tool='bg', color=None if rest == 'off' else color(match[1] or '#FFFFFFEB'))
+    elif op == 'text1':
+        match = re.fullmatch(r'(?:([a-zA-Z]+|#\w+) +)?(?:([0-9]{1,3}) +)?([0-9]{1,6}), *([0-9]{1,6}) *: *(\S.*)', rest)
+        if not match:
+            raise ValueError('expected text1 [COLOR] [SIZE] X,Y:TEXT')
+        item = dict(tool='text', color=color(match[1]) if match[1] else None, size=max(8, int(match[2] or TEXT)),
+                    points=[(int(match[3]), int(match[4]))], text=match[5][:500])
+    elif op in ('pen', 'eraser'):
+        match = re.fullmatch(r'(?:([a-zA-Z]+|#\w+) +)?(?:([0-9]{1,3}) +)?((?:[0-9]{1,6},[0-9]{1,6}(?: +|$)){1,500})', rest)
+        if not match or op == 'eraser' and match[1]:
+            raise ValueError('expected pen [COLOR] [WIDTH] X,Y X,Y ... or eraser [WIDTH] X,Y X,Y ...')
+        item = dict(tool=op, size=max(1, int(match[2] or (PEN if op == 'pen' else ERASER))),
+                    points=[tuple(map(int, p.split(','))) for p in match[3].split()])
+        if op == 'pen':
+            item['color'] = color(match[1] or 'red')
+    else:
+        return None
+    return dict(action='ink', value=line, ink=item, size=tuple(size))
+
+
 def command(line, size):
+    if drawn := ink(line, size):
+        return drawn
     op, _, value = line.partition(' ')
     if op in ('press', 'hold') and len(value) == 1 and value.isprintable() and value != ' ':
         return dict(action='key' if op == 'press' else 'hold', value=value)

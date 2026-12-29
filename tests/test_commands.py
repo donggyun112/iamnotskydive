@@ -1,7 +1,7 @@
 import unittest
 
-from engine.commands import BUTTONS, FORMAT, HOLDS, KEYS, Lines, playwright_key
-from engine.conversation import SYSTEM
+from engine.commands import BUTTONS, COLORS, FORMAT, HOLDS, KEYS, Lines, playwright_key
+from engine.conversation import INK, SYSTEM
 
 
 def read(*chunks, size=(1024, 660)):
@@ -36,6 +36,22 @@ class Commands(unittest.TestCase):
 
     def test_the_pointer_stops_at_the_edge(self):
         self.assertEqual([(a['x'], a['y']) for a in read('move9999,9999\nmoveX3,4\nmove 5 6\n')[0]], [(1023, 659), (3, 4), (5, 6)])
+
+    def test_what_is_drawn_over_the_screen(self):
+        text = 'bg on\ntext1 blue 32 450,190:Saturn: 6\ntext1 5,6: 안녕\nbg off\npen #FF000080 30 1,2 3,4\npen 1,2 3,4 5,6\neraser 80 1,2 3,4\nclear\n'
+        acts = read(text)[0]
+        self.assertEqual({a['action'] for a in acts}, {'ink'})
+        self.assertEqual([a['value'] for a in acts], text.splitlines())
+        items = [a['ink'] for a in acts]
+        self.assertEqual([i['tool'] for i in items], ['bg', 'text', 'text', 'bg', 'pen', 'pen', 'eraser', 'clear'])
+        self.assertEqual([(i['text'], i['size'], i['points']) for i in items[1:3]], [('Saturn: 6', 32, [(450, 190)]), ('안녕', 28, [(5, 6)])])
+        self.assertEqual((items[3]['color'], [round(c, 1) for c in items[4]['color']], items[4]['size']), (None, [1, 0, 0, .5], 30))
+        self.assertEqual((items[5]['points'], items[5]['size'], items[6]['size']), ([(1, 2), (3, 4), (5, 6)], 6, 80))
+        for line in ('text1 Saturn', 'text1 5,6:', 'text1 mauve 5,6:a', 'pen', 'pen red', 'pen red 5', 'pen #12 1,2 3,4', 'eraser red 1,2', 'bg', 'clear all'):
+            with self.subTest(line), self.assertRaises(ValueError):
+                read(line+'\n')
+        self.assertIn(', '.join(COLORS)+', #RRGGBB', INK)
+        self.assertTrue(INK.isascii())
 
     def test_anything_else_is_an_error(self):
         for line in ('move12', 'move-1,2', 'click 1,2', 'drag 1,2 3,4', 'drag up', 'path linear 1,2 3,4', 'inspect 3,4', 'hold xy', 'press', 'press Enter',

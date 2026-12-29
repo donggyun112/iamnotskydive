@@ -24,6 +24,44 @@ class Clicks(unittest.TestCase):
             with patch.object(desktop.Quartz, 'CGWindowListCopyWindowInfo', return_value=[dict(kCGWindowLayer=layer)]):
                 self.assertEqual(desktop.is_system((1, 2)), system, layer)
 
+    def test_the_eraser_and_the_cards(self):
+        from engine import ink
+        line = dict(tool='pen', points=[(0, 0), (100, 0)], size=6)
+        word = lambda y, x=10, **kw: dict(dict(tool='text', at=(x, y), box=(80, 30), size=28, card=(1, 1, 1, 1)), **kw)
+        rub = lambda *points: dict(points=points, size=20)
+        self.assertTrue(ink.touches(rub((50, -50), (50, 50)), line))
+        self.assertTrue(ink.touches(rub((50, 12)), line))
+        self.assertFalse(ink.touches(rub((50, 40), (90, 40)), line))
+        self.assertTrue(ink.touches(rub((20, 110)), word(100)))
+        self.assertTrue(ink.touches(rub((0, 115), (200, 115)), word(100)))
+        self.assertFalse(ink.touches(rub((0, 200), (200, 200)), word(100)))
+        self.assertEqual(len(ink.cards([word(100), word(145), word(300), word(145, x=200), word(190, card=None)])), 3)
+
+    def test_what_one_x_closes(self):
+        from engine import ink
+        word = lambda y, x=100, card=(1, 1, 1, 1): dict(tool='text', points=[(x, y)], at=(x, y), box=(80, 30), size=28, card=card)
+        pen = lambda *points: dict(tool='pen', points=points, size=6)
+        items = [word(145), word(100), word(190), word(400), word(450, card=None), pen((0, 600), (50, 600)), pen((40, 590), (50, 600), (40, 610)),
+                 pen((300, 600), (350, 600)), pen((0, 0), (900, 0), (900, 900), (0, 900))]
+        self.assertEqual(sorted(len(g) for g in ink.together(items)), [1, 1, 1, 1, 2, 3])
+        self.assertEqual(len(ink.pointed(items, 120, 160)), 3)
+        self.assertEqual(ink.pointed(items, 320, 600), [items[7]])
+        self.assertEqual(ink.pointed(items, 600, 300), [items[8]])
+        self.assertIsNone(ink.pointed(items, 1200, 300))
+
+    def test_a_figure_in_a_clear_window_is_noticed(self):
+        from engine import desktop
+        window = lambda pid, layer: dict(kCGWindowOwnerPID=pid, kCGWindowNumber=pid*10, kCGWindowLayer=layer,
+                                         kCGWindowBounds=dict(X=0, Y=0, Width=500, Height=500))
+        pet, app = window(7, 3), window(8, 0)
+        for windows, at, drawn, browser, found in (
+                ([pet, app], (50, 50), True, True, (7, 70)), ([pet, app], (50, 50), False, True, None),  # its clear part
+                ([pet, app], (50, 50), True, False, None), ([pet, app], (600, 50), True, True, None),
+                ([app, pet], (50, 50), True, True, None)):  # behind the app
+            with patch.object(desktop.Quartz, 'CGWindowListCopyWindowInfo', return_value=windows), \
+                    patch.object(desktop, 'is_browser', return_value=browser), patch.object(desktop, 'shows', return_value=drawn):
+                self.assertEqual(desktop.Desktop.unnoticed(SimpleNamespace(at=at), (8, 80)), found)
+
     def test_a_save_panel_takes_its_input_in_the_process_that_draws_it(self):
         from engine import desktop
         window = lambda pid, number, width, shown: dict(kCGWindowOwnerPID=pid, kCGWindowNumber=number, kCGWindowIsOnscreen=shown,

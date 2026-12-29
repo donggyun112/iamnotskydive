@@ -1,6 +1,7 @@
 """A small field that floats over the screen. Enter starts the goal in a process of its own, the button stops it.
 What is entered meanwhile goes to the work under way. Below the field turns a small flower until the work has a plan, then
 the step it is at is named there."""
+import json
 import math
 import os
 import signal
@@ -13,6 +14,8 @@ from AppKit import (NSApplication, NSAttributedString, NSBezierPath, NSButton, N
                     NSTextAlignmentCenter, NSTextField, NSTimer, NSView, NSVisualEffectView, NSWorkspace)
 from Foundation import NSDistributedNotificationCenter, NSObject
 
+from .ink import Ink
+
 WIDTH, HEIGHT = 240, 36
 FLOWER = 32          # size of what turns below the field
 PETAL, REACH = 6.5, 7.6  # radius of its six petals, and how far out they are
@@ -23,8 +26,10 @@ OPENED = 'iamnotskydive.bar.opened'
 
 
 class Panel(NSPanel):
+    yielding = False
+
     def canBecomeKeyWindow(self):
-        return True  # a window without a title bar takes no typing otherwise
+        return not self.yielding  # a window without a title bar takes no typing otherwise
 
     def _hasActiveAppearance(self):
         return True  # macOS draws the bright edge of glass only then. Without this private method just the edge is missing
@@ -158,6 +163,11 @@ class Bar(NSObject):
         self.panel.setHidesOnDeactivate_(False)
         self.panel.setMovableByWindowBackground_(True)
 
+        self.last = Panel.alloc().initWithContentRect_styleMask_backing_defer_(((0, 0), (1, 1)), 128, 2, False)
+        self.last.setAlphaValue_(0)
+        self.last.setAnimationBehavior_(2)
+        self.last.setHidesOnDeactivate_(False)
+
         self.field = NSTextField.alloc().initWithFrame_(((12, 9), (WIDTH-50, 18)))
         self.field.setBordered_(False)
         self.field.setDrawsBackground_(False)
@@ -255,8 +265,16 @@ class Bar(NSObject):
             self.name.setStringValue_('')
         self.field.setStringValue_('')
         self.show_(HINT)
-        self.panel.orderOut_(None)  # gives the keyboard back
-        self.panel.orderFrontRegardless()
+        self.give_back()
+
+    @objc.python_method
+    def give_back(self):
+        """The app in front gets the keyboard again when the window that has it goes away. So that the field stays, an
+        invisible one takes it over and goes."""
+        self.last.makeKeyAndOrderFront_(None)
+        self.panel.yielding = True
+        self.last.orderOut_(None)
+        self.panel.yielding = False
 
     @objc.python_method
     def tell(self, words):
@@ -285,7 +303,8 @@ class Bar(NSObject):
 
     @objc.python_method
     def hear(self):
-        """A line of the work beginning with 'task ' names the step it is at, or none yet. The others go to the terminal."""
+        """A line of the work beginning with 'task ' names the step it is at, or none yet, and one with 'ink ' is to be drawn
+        over the screen. The others go to the terminal."""
         try:
             while part := os.read(self.work.stdout.fileno(), 65536):
                 self.heard += part
@@ -298,10 +317,15 @@ class Bar(NSObject):
                 self.name.setStringValue_(line[5:])
                 self.named.setToolTip_(line[5:])
                 self.show_(HINT)
+            elif line.startswith('ink '):
+                self.ink = self.ink or Ink()
+                self.ink.draw(json.loads(line[4:]))
             else:
                 print(line, flush=True)
 
     def look_(self, timer):
+        if self.ink:
+            self.ink.watch()
         ended = self.work and self.work.poll() is not None  # before the last lines are read
         if self.work:
             self.hear()
@@ -342,9 +366,10 @@ def run(command):
     app.setMainMenu_(menu())
     bar = Bar.alloc().init()
     bar.command = command
+    bar.ink = None  # what the model wrote and drew over the screen
     bar.open()
     # The timer also lets Python see Ctrl+C.
-    NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(.2, bar, 'look:', None, True)
+    NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(.05, bar, 'look:', None, True)
 
     signal.signal(signal.SIGINT, lambda *_: bar.leave())
     signal.signal(signal.SIGTERM, lambda *_: bar.leave())

@@ -11,7 +11,7 @@ Everything on the screen is captured, and the engine sends it to the model.
 The input is Cua's (github.com/trycua/cua, MIT), through the small library in native/.
 Browsers ask macOS whether the real mouse button is down while it moves. So a button held inside one borrows the
 user's pointer, and gives it and the front window back at the release. A click does not. The desktop, the Dock, the menu
-bar and open menus take the real pointer only, so there a click borrows it too."""
+bar and open menus take the real pointer only, so there a click borrows it too, and so do figures in a clear window."""
 import asyncio
 import ctypes
 import itertools
@@ -30,6 +30,8 @@ from AppKit import NSApplication, NSColor, NSEvent, NSObject, NSRunningApplicati
 from Quartz import CATransaction
 from playwright.async_api import Error
 
+from .ink import TITLE, Ink
+
 LIBRARY = Path(__file__).resolve().parent.parent/'native/target/release/libcuabridge.dylib'
 OURS = os.getpid(), os.getppid()
 PANELS = 'com.apple.appkit.xpc.openAndSavePanelService'
@@ -37,6 +39,7 @@ BITS = dict(Shift=1, Control=2, Alt=4, Meta=8, ControlOrMeta=8)
 BUTTONS = ('left', 'right', 'middle')
 NAMES = dict(Enter='return', Delete='forward_delete', ArrowLeft='left', ArrowRight='right', ArrowUp='up', ArrowDown='down')
 MOVE, PRESS, RELEASE, BROWSER_MOVE = range(4)
+INK_S = .1  # until something drawn over the screen is in its pictures
 GLIDE_S = .22  # the arrow takes this long to a new place, and a press waits for it
 LETTER_S, TEXT_S = .02, .6  # between two letters, and at most for a whole text
 START_S = 6  # an app the engine opened may come forward this long afterwards
@@ -245,8 +248,31 @@ def is_system(window):
     return False
 
 
+def shows(window, x, y):
+    """Whether the window has drawn something at this point of the screen."""
+    content, _ = answer(Kit.SCShareableContent.getShareableContentWithCompletionHandler_)
+    found = next((w for w in content.windows() if w.windowID() == window[1]), None) if content else None
+    if not found:
+        return False
+    settings, frame = Kit.SCStreamConfiguration.alloc().init(), found.frame()
+    settings.setSourceRect_(((x-frame.origin.x, y-frame.origin.y), (1, 1)))
+    settings.setWidth_(1)
+    settings.setHeight_(1)
+    settings.setShowsCursor_(False)
+    only = Kit.SCContentFilter.alloc().initWithDesktopIndependentWindow_(found)
+    image, _ = answer(lambda done: Kit.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(only, settings, done))
+    if not image:
+        return False
+    pixel = Quartz.CGBitmapContextCreate(None, 1, 1, 8, 4, Quartz.CGColorSpaceCreateDeviceRGB(), Quartz.kCGImageAlphaPremultipliedLast)
+    Quartz.CGContextDrawImage(pixel, ((0, 0), (1, 1)), image)
+    drawn = Quartz.CGImageGetDataProvider(Quartz.CGBitmapContextCreateImage(pixel))
+    return bytes(Quartz.CGDataProviderCopyData(drawn))[3] > 25  # of 255, a shadow is less
+
+
 class Desktop:
-    def __init__(self):
+    def __init__(self, draw=None):
+        """`draw` gets what the model draws over the screen, one item a call. Without it, it is gone when this process ends."""
+        self.draw = draw
         display = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())  # its top left is (0, 0)
         self.viewport_size = dict(width=round(display.size.width), height=round(display.size.height))
         self.mouse = self.keyboard = self.context = self
@@ -307,8 +333,9 @@ class Desktop:
         self.output = Output.alloc().init()
         self.output.picture, self.output.error, self.output.came = None, None, threading.Event()
         self.output.busy, self.output.over = threading.Lock(), False
-        # The arrow, and the field in bar.py that started this process.
-        ours = [w for w in content.windows() if w.owningApplication() and w.owningApplication().processID() in OURS]
+        # The arrow, and the field in bar.py that started this process. Not what the model drew.
+        ours = [w for w in content.windows() if w.owningApplication() and w.owningApplication().processID() in OURS
+                and w.title() != TITLE]
         every = Kit.SCContentFilter.alloc().initWithDisplay_excludingWindows_(display, ours)
         self.stream = Kit.SCStream.alloc().initWithFilter_configuration_delegate_(every, settings, None)
         added, error = self.stream.addStreamOutput_type_sampleHandlerQueue_error_(self.output, 0, None, None)
@@ -325,6 +352,11 @@ class Desktop:
 
     async def evaluate(self, script):
         raise Error('a screen has no page to ask')
+
+    async def ink(self, item):
+        self.draw = self.draw or Ink().draw
+        self.draw(item)
+        await asyncio.sleep(INK_S)
 
     async def closer_look(self):
         return await self.screenshot(quality=95)
@@ -353,6 +385,18 @@ class Desktop:
             return ((w['kCGWindowOwnerPID'], number), min(1, max(0, (x-box['X'])/box['Width'])),
                     min(1, max(0, (y-box['Y'])/box['Height'])))
         raise Error('the window is gone' if self.held else 'there is no window at this point')
+
+    def unnoticed(self, target):
+        """A window of a browser that shows something here, a desktop pet for instance, and still lets the mouse through to the
+        target. Such a clear window takes it only once its page has seen the real pointer there."""
+        x, y = self.at
+        for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements, 0):
+            box, window = w['kCGWindowBounds'], (w['kCGWindowOwnerPID'], w['kCGWindowNumber'])
+            if window == target or w['kCGWindowLayer'] == 0:
+                return None  # what floats comes first
+            if (0 <= x-box['X'] < box['Width'] and 0 <= y-box['Y'] < box['Height'] and window[0] not in OURS and is_browser(window[0])
+                    and shows(window, x, y)):
+                return window
 
     def session(self, window):
         window = self.inner.get(window, window)
@@ -447,6 +491,23 @@ class Desktop:
             Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, self.pressed[-1])
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
 
+    def borrow_over(self, window, button):
+        """The same on something in a clear window. False when that does not take the mouse even so."""
+        place = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+        self.borrowed = button, place, None
+        self.post(Quartz.kCGEventMouseMoved, 0)
+        end = time.monotonic()+.25
+        while self.target()[0] != window:
+            if time.monotonic() > end:
+                Quartz.CGWarpMouseCursorPosition(place)
+                self.borrowed = None
+                return False
+            time.sleep(.01)
+        self.typing = window
+        self.count(button)
+        self.post(REAL[button][PRESS], button)
+        return True
+
     def borrow(self):
         """Press with the user's own pointer."""
         button, self.soon = self.soon, None
@@ -489,6 +550,9 @@ class Desktop:
 
     def press_button(self, button):
         window = self.target()[0]
+        clear = self.unnoticed(window)
+        if clear and self.borrow_over(clear, button):
+            return
         if is_system(window):
             self.soon = button
             self.borrow()

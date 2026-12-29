@@ -26,6 +26,7 @@ SEEN = .5     # seconds a click waits at the most for a capture taken after the 
 EFFECT = 1.5  # seconds after a click or key in which a change of the scene is its effect. In a quiz the next question came .7 to 1.2 s
 #             later, with an empty screen before it, and replies about the empty one gave the last answer again
 ALIVE = ('queued', 'in flight', 'ACK')
+QUIET = ('move', 'sleep', 'wait', 'ink')  # these change nothing in an app
 SPOKE = 'the user has said something since'
 
 TEXT_FIELD = """()=>{
@@ -82,6 +83,7 @@ class Session:
         self.held_buttons = set()
         self.held_keys = []
         self.repeating = None  # the task that repeats the key held last
+        self.card = None       # the color behind the text written over the screen
         self.history = []         # every admitted command, see enqueue
         self.finished = 0         # how many of them have ended
         self.ended = asyncio.Event()
@@ -168,7 +170,7 @@ class Session:
     def shows_effect(self, finished, at, pixels):
         """Whether a change of the scene in a capture is what the last click or key did. It stands out from what changes
         all the time anyway."""
-        row = next((r for r in reversed(self.history[:finished]) if r['action'] not in ('move', 'sleep', 'wait')), {})
+        row = next((r for r in reversed(self.history[:finished]) if r['action'] not in QUIET), {})
         usual = median([f.pixels for f in list(self.frames)[-8:]] or [0])
         return 'end_ms' in row and self.ms(at)-row['end_ms'] <= EFFECT*1000 and pixels > 2*usual
 
@@ -314,6 +316,14 @@ class Session:
             return waiting[-1]['target'] if waiting else tuple(round(v) for v in self.cursor)
         return None
 
+    def on_page(self, ink, size):
+        """The same drawing in pixels of the page."""
+        across, down = (s/v for s, v in zip(self.size, size))
+        sizes = dict(size=round(ink['size']*across)) if 'size' in ink else {}
+        points = dict(points=[(min(self.size[0]-1, round(x*across)), min(self.size[1]-1, round(y*down))) for x, y in ink['points']]
+                      ) if 'points' in ink else {}
+        return {**ink, **sizes, **points}
+
     def last_target(self, end):
         """The last command before `end` that places the cursor, and where."""
         for i in range(end-1, -1, -1):
@@ -342,7 +352,7 @@ class Session:
                 raise Duplicate('same input outstanding at capture')
             if self.dragging():
                 raise Refused('Button held. To end the drag, send release before moving to a new target or clicking.')
-        elif op in ('key', 'text', 'scroll'):
+        elif op in ('key', 'text', 'scroll', 'ink'):
             if any(r['action'] == op and r['value'] == act['value'] and r['status'] in ALIVE for r in pending):
                 raise Duplicate('same input outstanding at capture')
 
@@ -351,6 +361,8 @@ class Session:
                    status='queued', reply=reply.n, frame=reply.frame.n,
                    follows=reply.count > 1,   # depends on the command before it in the same reply
                    needs_previous=False)      # replaces a move that has to have worked
+        if 'ink' in act:
+            row['ink'] = self.on_page(act['ink'], act['size'])
         self.history.append(row)
         if reply.count == 1:
             self.samples.append((row, reply.frame.at))
@@ -394,7 +406,7 @@ class Session:
         be sent before anybody could see a dialog that opened. Not the second half of a double click."""
         if row['action'] not in ('click', 'drag') or not row['follows']:
             return
-        before = next((r for r in reversed(self.history[:row['step']-1]) if r['action'] not in ('move', 'sleep', 'wait')), {})
+        before = next((r for r in reversed(self.history[:row['step']-1]) if r['action'] not in QUIET), {})
         if (before.get('reply') == row['reply'] and before['action'] in ('click', 'key', 'text') and before['status'] == 'ACK'
                 and before['target'] != row['target']):
             with contextlib.suppress(TimeoutError):
@@ -405,7 +417,7 @@ class Session:
         whatever is there now. Moves press nothing, and a release always runs."""
         if row['action'] in ('move', 'sleep', 'wait', 'release') or not row['follows']:
             return False
-        first = next(r for r in self.history if r['reply'] == row['reply'])
+        first = next((r for r in self.history if r['reply'] == row['reply'] and r['action'] != 'ink'), row)  # that covers a lot itself
         if self.replaced <= first.get('start_ms', self.ms()):
             return False
         if self.cut != row['reply']:
@@ -461,6 +473,21 @@ class Session:
             await self.pause(value/1000)
         elif op == 'wait':
             await self.pause(self.started+value/1000-time.monotonic())
+
+        elif op == 'ink':
+            await self.draw(row['ink'])
+
+    async def draw(self, ink):
+        if not getattr(self.page, 'ink', None):
+            raise ValueError('nothing can be drawn over this screen')
+        if ink['tool'] == 'bg':
+            self.card = ink['color']
+            return
+        if ink['tool'] == 'text':
+            r, g, b, _ = self.card or (1, 1, 1, 1)
+            ink = dict(ink, at=ink['points'][0], card=self.card,
+                       color=ink['color'] or ([0, 0, 0, 1] if .3*r+.59*g+.11*b > .6 else [1, 1, 1, 1]))
+        await self.page.ink(ink)
 
     async def pause(self, seconds):
         """Over at once when the user says something."""

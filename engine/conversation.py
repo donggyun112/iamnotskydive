@@ -17,6 +17,8 @@ from .commands import FORMAT
 from .screen import MAJOR, data_url, difference
 
 SYSTEM = dict(role='system', content=(Path(__file__).parent/'prompt.txt').read_text(encoding='utf-8'))
+# Only where something can be drawn over the screen.
+INK = (Path(__file__).parent/'ink.txt').read_text(encoding='utf-8')
 RECENT = 12  # ended commands a request reports
 KEEP = 30    # seconds a screen stays in the requests, where their size allows it
 ROOM = .8    # the share of the limit a cut leaves at the most
@@ -202,8 +204,9 @@ def fit(events, limit, same=(), empty=()):
 
 
 class Conversation:
-    def __init__(self, folder, goal, named=None):
+    def __init__(self, folder, goal, named=None, ink=False):
         self.folder = Path(folder)
+        self.system = dict(SYSTEM, content=SYSTEM['content']+'\n\n'+INK) if ink else SYSTEM
         self.named, self.at = named, ''  # who is told of each step the work comes to, and the last one told
         self.events = []   # what requests contain, in the order it happened
         self.unseen = []   # replies that ended since the last request
@@ -215,7 +218,7 @@ class Conversation:
         self.summary = None  # of the turns up to `through`, see summary.py
         self.through = 0
         self.untold = False  # no request has that summary yet
-        self.save(dict(goal=goal, system=SYSTEM['content']))
+        self.save(dict(goal=goal, system=self.system['content']))
 
     def save(self, row):
         """One line per exchange, on disk before it returns."""
@@ -252,7 +255,7 @@ class Conversation:
             self.same.add(reply.n-1)
         self.latest, self.shown = jpg, reply.frame.n
         self.events = fit([*self.events, dict(role='user', content=content)], limit, self.same, self.empty)
-        return [SYSTEM, *self.events]
+        return [self.system, *self.events]
 
     def left(self):
         """The turns whose screens are not in the requests any more and not in the summary yet."""

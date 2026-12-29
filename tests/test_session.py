@@ -5,6 +5,7 @@ import unittest
 import cv2 as cv
 import numpy as np
 
+from engine.commands import Lines
 from engine.screen import Changes
 from engine.session import Duplicate, Refused, Stale
 from tests.fakes import frame, reply, session
@@ -36,6 +37,34 @@ class Carrying(unittest.IsolatedAsyncioTestCase):
                 s.admit(r, act)
         self.assertEqual(s.page.done, [('move', 688, 445), ('down', 'left'), ('up', 'left'), ('move', 1375, 889)])
         self.assertEqual([h['status'] for h in s.history], ['ACK']*3)
+
+    async def test_text_over_the_screen(self):
+        s, drawn = session(), []
+        frame(s)
+        r = reply(s)
+        acts = [act for act in Lines((1024, 660)).feed('bg on #000000\ntext1 32 512,330:hello\nbg off\npen blue 6 0,0 1023,659\nclear\n')]
+        async with working(s):
+            s.admit(r, acts[1])
+            await s.queue.join()
+            self.assertIn('nothing can be drawn', s.history[-1]['status'])  # a web page
+        s, r = session(), None
+        frame(s)
+
+        async def ink(item):
+            drawn.append(item)
+        s.page.ink, r = ink, reply(s)
+        async with working(s):
+            s.admit(r, acts[0])
+            await s.queue.join()
+            await asyncio.sleep(.01)
+            s.replaced = s.ms()  # a card can cover much of the screen, which is no reason to drop the next line
+            for act in acts[1:]:
+                s.admit(r, act)
+        self.assertEqual([h['status'] for h in s.history], ['ACK']*5)
+        self.assertEqual([i['tool'] for i in drawn], ['text', 'pen', 'clear'])
+        self.assertEqual((drawn[0]['at'], drawn[0]['size'], drawn[0]['card'], drawn[0]['color']), ((688, 445), 43, [0, 0, 0, 1], [1, 1, 1, 1]))
+        self.assertEqual((drawn[1]['points'], drawn[1]['size']), ([(0, 0), (1375, 889)], 8))
+        self.assertEqual(s.page.done, [])  # neither the mouse nor the keyboard
 
     async def test_a_drag_passes_through_the_points_between(self):
         s = session()

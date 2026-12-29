@@ -11,6 +11,7 @@ commands.py      the command lines the model may write
 session.py       admits commands and carries them out in order
 notes.py         memo and history commands, also over earlier sessions
 summary.py       keeps what left the requests as a short text
+ink.py           text and drawings over the screen, for the user
 viewer.py        shows the task in a window of its own
 """
 import asyncio
@@ -39,7 +40,7 @@ async def run(page, goal, out, viewer=None, words=None, named=None):
 
     Returns 'done', or 'blocked' when the model gets nowhere. An error of the page or the service is raised after the inputs were released and the records written."""
     s = Session(page, goal, out)
-    conversation, terra = Conversation(out, goal, named), Terra()
+    conversation, terra = Conversation(out, goal, named, ink=bool(getattr(page, 'ink', None))), Terra()
     page.on('download', s.download)
     page.on('filechooser', lambda chooser: chooser.set_files([]))  # no file of the user's ever reaches the page
     status, side = 'failed', []

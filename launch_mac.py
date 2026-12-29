@@ -4,6 +4,7 @@ Everything visible on that screen is sent to the model and kept in runs/. Close 
 Without a goal, a field on the screen asks for one. Ctrl+C stops it."""
 import argparse
 import asyncio
+import json
 import os
 import sys
 import time
@@ -44,12 +45,17 @@ def name(step):
     print('task', step, flush=True)
 
 
+def draw(item):
+    """The field draws it, so that it stays when the work is done."""
+    print('ink', json.dumps(item), flush=True)
+
+
 async def play(goal, seconds, listening):
     """One session for each request. What comes just as one ends is the next request."""
     words = asyncio.Queue()
     ear = asyncio.create_task(listen(words)) if listening else None
     watch = asyncio.create_task(follow(os.getppid(), asyncio.current_task()))  # kept, or it could be collected
-    async with Desktop() as screen:
+    async with Desktop(draw if listening else None) as screen:
         try:
             async with asyncio.timeout(seconds):
                 while True:
