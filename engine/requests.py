@@ -14,7 +14,7 @@ REPEATS = 4  # the same line this many times in a row ends a reply
 TAPS = 40    # but a key may be meant that often, to erase or to step
 STUCK = 20  # replies in a row that say something and bring no input: the task is blocked. Empty ones only wait
 QUIET = 3    # seconds of silence after which speech that asked for nothing is over
-LEFT = 60    # and with something done for it. It may be waiting for a page to load
+LEFT = 60    # and after the last input, if there was one. It may be waiting for a page to load
 
 
 @dataclass
@@ -165,7 +165,8 @@ class Requests:
             s.format_error, s.only_planned = reply.format_error, reply.planned
             self.pace.replied(reply.acted)
             if (s.spoken and not reply.acted and not s.stop and s.finished == len(s.history)
-                    and reply.frame.at-s.word_at > (LEFT if s.history else QUIET)):
+                    and reply.frame.at-s.word_at > QUIET
+                    and (not s.history or reply.frame.at-max(s.word_at, s.started+s.history[-1].get('end_ms', 0)/1000) > LEFT)):
                 s.stop = 'quiet'
         self.conversation.answered(reply, moving=self.pace.overlapping)
         s.log('reply', reply=reply.n, commands=reply.count, error=reply.format_error)

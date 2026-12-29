@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -248,6 +249,16 @@ class Speech(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(words.news('That file.'))
         self.assertTrue(words.news('that file open it'))
         self.assertEqual(words.rest('that file open it'), 'that file open it')
+
+    async def test_what_was_answered_is_not_asked_again_when_the_task_ends_without_done(self):
+        model = Model(*[lambda m: 'click\n' if state(m).get('voice') and not state(m).get('confirmed_commands') else '']*40)
+        began = time.monotonic()
+        with mock.patch('engine.requests.QUIET', .1), mock.patch('engine.requests.LEFT', 1), mock.patch('engine.pace.RECHECK', .2):
+            model.think = .5  # the answer itself takes a while
+            status, words = await self.talk(model, (0, 'tell me what you think'))
+        self.assertEqual((status, words.done), ('quiet', 'tell me what you think'))
+        self.assertGreater(time.monotonic()-began, 1.5)  # counted from the click
+        self.assertEqual(words.rest('tell me what you think. clear the screen'), 'clear the screen')
 
     async def test_a_new_piece_keeps_what_was_decided_and_ends_a_wait(self):
         s = session()

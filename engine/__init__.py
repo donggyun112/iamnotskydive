@@ -100,7 +100,7 @@ async def run(page, goal, out, viewer=None, words=None, named=None):
         await s.queue.join()
         if s.heard:
             conversation.save(dict(said=s.heard, at_ms=s.ms(s.word_at)))
-            if status != 'quiet':
+            if status != 'quiet' or s.history:  # or the next task would do again what was done for it
                 words.done = words.heard
         return status
     except asyncio.CancelledError:
