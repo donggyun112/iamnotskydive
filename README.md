@@ -124,3 +124,5 @@ The tests run without a browser or model calls. Earlier experiments are in [`arc
 ---
 
 This is an independent implementation based on Skydive’s observable behavior. It is unaffiliated with OpenAI.
+
+Released under the [MIT License](LICENSE).
