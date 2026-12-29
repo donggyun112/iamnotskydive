@@ -1,13 +1,18 @@
 """One look at the screen: the capture, what changed since the one before, and the picture the model gets."""
 import base64
 import math
+from collections import deque
 from dataclasses import dataclass, field
+from statistics import median
 
 import cv2 as cv
 import numpy as np
 
 VIEW = (1024/1376, 660/890)  # the share of the browser window's size that is sent, except after inspect
 VISIBLE = 36   # a pixel changed when its brightness moved more than this
+SCENE = .1     # share of the screen that, changed at once, makes it another one: a window, a page, a dialog
+DIMMED = .3    # the same for changes too faint for VISIBLE. In recorded games a dialog dimmed .33 to .43 of the screen behind
+               # it, numbers in cells changed up to .15 and filling a background .26
 MAJOR = 300    # changed pixels in one place that count as a change of the scene
 
 
@@ -94,17 +99,30 @@ class Changes:
     def __init__(self):
         self.previous = None
         self.inputs = None
+        self.tiles = deque(maxlen=3)  # small copies of the last captures: a dialog may fade in over several
+        self.usual = deque(maxlen=8)  # shares that changed lately. A film or a game that scrolls changes everything all the time
+        self.replaced = False         # whether the last capture shows another screen than those
 
     def compare(self, jpg, start, end):
         """Changed pixels, and whether the scene changed."""
         now = decode(jpg)
         old, self.previous = self.previous, now
         before, self.inputs = self.inputs, start
+        self.replaced = False
         if old is None or old.shape != now.shape:
+            self.tiles.clear()
+            self.usual.clear()
             return 0, False
+        small = cv.resize(cv.cvtColor(now, cv.COLOR_BGR2GRAY), None, fx=1/16, fy=1/16, interpolation=cv.INTER_AREA)
+        faint = max((float((cv.absdiff(small, t) > 5).mean()) for t in self.tiles), default=0)
+        self.tiles.append(small)
         mask = cv.threshold(cv.cvtColor(cv.absdiff(old, now), cv.COLOR_BGR2GRAY), VISIBLE, 255, cv.THRESH_BINARY)[1]
         pixels = cv.countNonZero(mask)
         major = pixels >= MAJOR and not only_pointer(mask, before, start, end) and densest(mask) >= MAJOR
+        share = pixels/mask.size
+        strong, weak = (median(u) for u in zip(*self.usual)) if self.usual else (0, 0)
+        self.replaced = major and share >= max(SCENE, 2*strong) or faint >= max(DIMMED, 2*weak)
+        self.usual.append((share, faint))
         return pixels, major
 
 

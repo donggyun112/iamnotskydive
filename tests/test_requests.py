@@ -134,6 +134,21 @@ class Replies(unittest.IsolatedAsyncioTestCase):
         self.assertLess(closer-asked, 400)
         self.assertLess(closer, third)
 
+    async def test_guesses_beside_the_reasoning_are_not_carried_out(self):
+        s, r = self.s, self.r
+        asks, guesses, late = (reply(s, n) for n in (1, 2, 3))
+        await answer(r, asks, 'think\n')
+        reasoned, *_ = r.ask(s.frames[-1])
+        reasoned.n = s.thinking = s.looked = 4
+        await answer(r, guesses, 'think\nmove10,20\nclick\n')
+        await answer(r, late, 'move10,20\nclick\n')
+        self.assertEqual(s.history, [])
+        s.thinking = None  # it has ended without an input
+        await answer(r, reply(s, 3), 'think\nmove10,20\nclick\n')
+        self.assertEqual(s.history, [])
+        await answer(r, reasoned, 'move30,40\nclick\n')
+        self.assertEqual([h['command'] for h in s.history], ['move30,40', 'click'])
+
     async def test_nothing_else_is_asked_while_a_reply_reasons(self):
         thought = []
 

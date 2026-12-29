@@ -3,6 +3,7 @@
 Watching, deciding and carrying out run side by side. None of them waits for the others."""
 import asyncio
 import base64
+import contextlib
 import json
 import math
 import re
@@ -10,6 +11,7 @@ import time
 from collections import deque
 from pathlib import Path
 from statistics import median
+from types import SimpleNamespace
 
 from playwright.async_api import Error as PlaywrightError
 
@@ -20,6 +22,7 @@ STEP = 64        # pixels between two pointer positions while a button is down
 STEP_S = .004    # seconds between them
 REPEAT_AFTER_S, REPEAT_S = .25, .04  # a key that stays down starts to repeat after this long, and then this often
 MOST_WAITING = 4  # gestures that may wait for the executor. A longer reply is read on once there is room.
+SEEN = .5     # seconds a click waits at the most for a capture taken after the input before it
 EFFECT = 1.5  # seconds after a click or key in which a change of the scene is its effect. In a quiz the next question came .7 to 1.2 s
 #             later, with an empty screen before it, and replies about the empty one gave the last answer again
 ALIVE = ('queued', 'in flight', 'ACK')
@@ -64,6 +67,8 @@ class Session:
         self.changed = asyncio.Event()
         self.last_major = 0       # newest frame in which the scene changed
         self.effect = 0  # the newest capture in which the scene changed through a click or key of ours
+        self.replaced = 0  # when another screen was captured last
+        self.cut = 0       # the newest reply that this ended
         self.closing = False
         self.detail = False       # the model asked for a closer look
         self.think = False        # and for time to reason about it
@@ -127,6 +132,8 @@ class Session:
                 except (PlaywrightError, TimeoutError, ValueError) as error:
                     self.log('detail_failed', frame=n, reason=str(error)[:200])
             pixels, major = await asyncio.to_thread(self.changes.compare, jpg, start, self.inputs())
+            if self.changes.replaced:
+                self.replaced = self.ms(at)
             if major:
                 self.last_major = n
                 if self.shows_effect(start['finished'], at, pixels):
@@ -229,6 +236,10 @@ class Session:
             raise Refused('observe queued gestures before extending this sequence')
         if self.stop:
             raise Refused('the task has ended')
+        if self.thinking and reply.n < self.thinking and act['action'] != 'release':
+            raise Stale('you asked for time to reason, and the reply to that is under way')
+        if self.cut == reply.n and act['action'] != 'release':
+            raise Refused('the screen it was meant for is gone')
         if reply.n < self.newest or not newer and len(self.history) != reply.prior+reply.count:
             raise Stale('a newer proposal or execution has changed the plan')
         self.newest = reply.n
@@ -237,6 +248,8 @@ class Session:
         prior = len(self.history) if newer and act['action'] == 'move' else reply.prior
         if act['action'] in ('inspect', 'think'):
             if reply.n < self.looked:
+                if act['action'] == 'think':  # what follows it in the reply was not worked out
+                    raise Stale('you asked for time to reason before')
                 self.refuse(reply, act, 'skipped', 'same input outstanding at capture')
                 raise Duplicate('same input outstanding at capture')
             self.detail, self.think = True, act['action'] == 'think'
@@ -332,7 +345,10 @@ class Session:
     async def execute(self):
         while True:
             row = await self.queue.get()
+            await self.see_first(row)
             previous = self.history[row['step']-2]['status'] if row['step'] > 1 else 'ACK'
+            if self.outlived(row):
+                row['status'] = 'superseded'
             if previous != 'ACK' and (row['needs_previous'] or row['follows'] and row['action'] != 'release'):
                 row['status'] = 'superseded'
             if row['status'] != 'superseded':
@@ -348,6 +364,31 @@ class Session:
             self.ended = asyncio.Event()
             self.log('receipt', step=row['step'], status=row['status'], start_ms=row.get('start_ms'))
             self.queue.task_done()
+
+    async def see_first(self, row):
+        """A click or drag right after a click or key of the same reply waits for a capture taken after that one, or it would
+        be sent before anybody could see a dialog that opened. Not the second half of a double click."""
+        if row['action'] not in ('click', 'drag') or not row['follows']:
+            return
+        before = next((r for r in reversed(self.history[:row['step']-1]) if r['action'] not in ('move', 'sleep', 'wait')), {})
+        if (before.get('reply') == row['reply'] and before['action'] in ('click', 'key', 'text') and before['status'] == 'ACK'
+                and before['target'] != row['target']):
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.fresh(self.started+(before['end_ms']+1)/1000), SEEN)
+
+    def outlived(self, row):
+        """Whether the screen became another one after the first command of the same reply, so that this one would hit
+        whatever is there now. Moves press nothing, and a release always runs."""
+        if row['action'] in ('move', 'sleep', 'wait', 'release') or not row['follows']:
+            return False
+        first = next(r for r in self.history if r['reply'] == row['reply'])
+        if self.replaced <= first.get('start_ms', self.ms()):
+            return False
+        if self.cut != row['reply']:
+            self.cut = row['reply']
+            self.refuse(SimpleNamespace(n=row['reply']), row, 'skipped', 'a large part of the screen changed while the commands '
+                        'of this reply ran, so the rest of them were not carried out', stale=True)
+        return True
 
     def point(self, kind):
         self.track.append(dict(kind=kind, x=round(self.cursor[0]), y=round(self.cursor[1]), t=self.ms()))

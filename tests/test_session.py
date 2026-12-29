@@ -2,6 +2,10 @@ import asyncio
 import contextlib
 import unittest
 
+import cv2 as cv
+import numpy as np
+
+from engine.screen import Changes
 from engine.session import Duplicate, Refused, Stale
 from tests.fakes import frame, reply, session
 
@@ -88,6 +92,51 @@ class Carrying(unittest.IsolatedAsyncioTestCase):
             for act in (move(10), DRAG, move(20), RELEASE):
                 s.admit(r, act)
         self.assertEqual([h['status'] for h in s.history], ['ACK', 'unconfirmed down failed', 'superseded', 'ACK'])
+
+    async def test_a_dialog_that_only_dims_the_page_is_another_screen(self):
+        page = np.full((890, 1376, 3), 250, np.uint8)
+        cell, dialog = page.copy(), page.copy()
+        cell[300:355, 300:355] = 0
+        dialog[:, :700] = 235
+        changes, seen = Changes(), []
+        for picture in (page, page, cell, dialog):
+            changes.compare(cv.imencode('.jpg', picture)[1].tobytes(), dict(running=False), dict(running=False))
+            seen.append(changes.replaced)
+        self.assertEqual(seen, [False, False, False, True])
+
+    async def test_a_click_after_an_input_waits_until_it_could_be_seen(self):
+        s = session()
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            for act in (move(10), CLICK, dict(action='key', value='7'), move(20), CLICK):
+                s.admit(r, act)
+            await asyncio.sleep(.1)
+            self.assertEqual(s.finished, 4)
+            frame(s, 2)
+        self.assertEqual(s.finished, 5)
+
+    async def test_another_screen_ends_the_commands_meant_for_the_one_before(self):
+        s = session()
+        s.page.slow = .02
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            for act in (dict(action='hold', value='Shift'), move(10), CLICK, move(20), CLICK, dict(action='key', value='7'), RELEASE):
+                s.admit(r, act)
+            while s.finished < 3:
+                await asyncio.sleep(.001)
+            s.replaced = s.ms()
+        self.assertEqual([h['status'] for h in s.history], ['ACK', 'ACK', 'ACK', 'ACK', 'superseded', 'superseded', 'ACK'])
+        self.assertEqual((s.held_keys, [x['stale'] for x in s.refused]), ([], [True]))
+        with self.assertRaises(Refused):
+            s.admit(r, CLICK)
+        s.owner = None  # decided on the new screen
+        after = reply(s, 2, frame(s, 2))
+        async with working(s):
+            for act in (move(30), CLICK):
+                s.admit(after, act)
+        self.assertEqual([h['status'] for h in s.history[-2:]], ['ACK', 'ACK'])
 
     async def test_text_outside_a_field_is_typed_and_reported(self):
         s = session()
