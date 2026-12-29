@@ -14,6 +14,9 @@ SCENE = .1     # share of the screen that, changed at once, makes it another one
 DIMMED = .3    # the same for changes too faint for VISIBLE. In recorded games a dialog dimmed .33 to .43 of the screen behind
                # it, numbers in cells changed up to .15 and filling a background .26
 MAJOR = 300    # changed pixels in one place that count as a change of the scene
+LINE = 16      # pixels above and below a click that are compared with what the model saw, over the whole width: in a list
+               # with the same button in every line only the text at its start tells the lines apart
+OTHER = 120    # changed pixels in it that make it something else. A blinking text cursor is about 45
 
 
 @dataclass
@@ -62,6 +65,38 @@ def difference(one, other):
     if one.shape != other.shape:
         return one.size
     return cv.countNonZero(cv.threshold(cv.cvtColor(cv.absdiff(one, other), cv.COLOR_BGR2GRAY), VISIBLE, 255, cv.THRESH_BINARY)[1])
+
+
+def jumped(before, seen, after, y):
+    """Whether something in the line at this height became something else at once after the model saw it: a list that moved up,
+    a dialog. What moves by itself changes little by little, and the model may have aimed at where it is going.
+    `before` are three captures from before that. What changed each time changes always and says nothing. Twice is not enough:
+    a click that removes a line and a new line that comes in are two changes."""
+    def line(frame):
+        return cv.imdecode(np.frombuffer(frame.jpg, np.uint8), cv.IMREAD_GRAYSCALE)[max(0, y-LINE):y+LINE]
+
+    def mask(one, other):
+        return cv.threshold(cv.absdiff(one, other), VISIBLE, 255, cv.THRESH_BINARY)[1]
+    start = line(seen)
+    calm = np.full_like(start, 255)
+    if len(before) == 3:
+        a, b, c = map(line, before)
+        always = cv.bitwise_and(cv.bitwise_and(mask(a, b), mask(b, c)), mask(c, start))
+        calm = cv.bitwise_not(cv.dilate(always, np.ones((LINE, LINE), np.uint8)))
+
+    def changed(one, other):
+        return cv.countNonZero(cv.bitwise_and(mask(one, other), calm))
+    total = changed(start, line(after[-1])) if after else 0
+    if total <= OTHER:
+        return False
+    old, new = -1, len(after)-1  # the captures between which it became something else
+    while new-old > 1:
+        middle = (old+new)//2
+        if changed(start, line(after[middle])) > OTHER:
+            new = middle
+        else:
+            old = middle
+    return changed(start if old < 0 else line(after[old]), line(after[new])) >= total/2
 
 
 def only_pointer(mask, before, start, end):

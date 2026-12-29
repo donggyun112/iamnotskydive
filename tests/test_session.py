@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import unittest
+from time import monotonic
 
 import cv2 as cv
 import numpy as np
@@ -166,6 +167,46 @@ class Carrying(unittest.IsolatedAsyncioTestCase):
             for act in (move(30), CLICK):
                 s.admit(after, act)
         self.assertEqual([h['status'] for h in s.history[-2:]], ['ACK', 'ACK'])
+
+    async def test_a_click_only_hits_what_the_model_saw_there(self):
+        def page(text='VPN', ball=None, clock=''):
+            """A line of a list: its name far left of the button that every line has."""
+            image = np.full((890, 1376, 3), 250, np.uint8)
+            for x, words in ((60, text), (1200, 'Open'), (800, clock)):
+                cv.putText(image, words, (x, 400), cv.FONT_HERSHEY_SIMPLEX, .8, (0, 0, 0), 2)
+            if ball:
+                cv.circle(image, (ball, 396), 45, (0, 0, 200), -1)
+            return cv.imencode('.jpg', image)[1].tobytes()
+
+        async def clicked(*pictures, between=(), late=False, again=False):
+            """Three captures from before the one the model saw, that one, and what came after."""
+            s, at = session(), monotonic()
+            for n, picture in enumerate(pictures[:-1] if late else pictures, 1):
+                frame(s, n, picture=picture, at=at-2.5+.5*n if n < 5 else at-.4+.01*n)
+                if n == 4:
+                    r = reply(s, 1)
+            if again:
+                s.sent_back = (1226, 396)
+            async with working(s):
+                for act in between:
+                    s.admit(r, act)
+                s.admit(r, move(912, 294))  # (1226, 396) on the page
+                if late:  # it lit up when the pointer came
+                    await s.queue.join()
+                    await asyncio.sleep(.01)
+                    frame(s, 9, picture=pictures[-1])
+                s.admit(r, CLICK)
+            self.assertNotIn('seen', s.history[-1])
+            return s.history[-1]['status'] == 'ACK', s.again
+        here, other = page(), page('Printer')
+        self.assertEqual(await clicked(here, here, here, here, here), (True, False))
+        self.assertEqual(await clicked(here, here, here, here, here, other, other), (False, True))
+        self.assertEqual(await clicked(here, other, page('Mail'), here, other), (False, True))  # two changes, not one all the time
+        self.assertEqual(await clicked(here, here, here, here, other, again=True), (True, False))
+        self.assertEqual(await clicked(here, here, here, here, other, between=[dict(action='key', value='7')]), (True, False))
+        self.assertEqual(await clicked(here, here, here, here, other, late=True), (True, False))
+        self.assertEqual(await clicked(*(page(ball=x) for x in range(900, 1260, 12))), (True, False))  # it gets there
+        self.assertEqual(await clicked(*(page(clock=c) for c in ('12', '37', '58', '90', '41'))), (True, False))
 
     async def test_what_was_decided_before_the_user_spoke_is_dropped(self):
         s = session()

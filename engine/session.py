@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from playwright.async_api import Error as PlaywrightError
 
 from .commands import MODIFIERS, playwright_key
-from .screen import Changes, Frame, decode
+from .screen import LINE, Changes, Frame, decode, jumped
 
 STEP = 64        # pixels between two pointer positions while a button is down
 STEP_S = .004    # seconds between them
@@ -27,6 +27,7 @@ EFFECT = 1.5  # seconds after a click or key in which a change of the scene is i
 #             later, with an empty screen before it, and replies about the empty one gave the last answer again
 ALIVE = ('queued', 'in flight', 'ACK')
 QUIET = ('move', 'sleep', 'wait', 'ink')  # these change nothing in an app
+BEFORE = 1.5, 1, .5  # seconds before the capture the model saw. What changed in each of these steps changes all the time
 SPOKE = 'the user has said something since'
 
 TEXT_FIELD = """()=>{
@@ -71,6 +72,7 @@ class Session:
         self.effect = 0  # the newest capture in which the scene changed through a click or key of ours
         self.replaced = 0  # when another screen was captured last
         self.cut = 0       # the newest reply that this ended
+        self.sent_back = None  # where the newest click was not carried out because something else was there
         self.closing = False
         self.detail = False       # the model asked for a closer look
         self.think = False        # and for time to reason about it
@@ -361,6 +363,9 @@ class Session:
                    status='queued', reply=reply.n, frame=reply.frame.n,
                    follows=reply.count > 1,   # depends on the command before it in the same reply
                    needs_previous=False)      # replaces a move that has to have worked
+        if row['action'] in ('click', 'drag'):
+            earlier = (next((f for f in reversed(self.frames) if f.at <= reply.frame.at-t), None) for t in BEFORE)
+            row['seen'] = reply.frame, [f for f in earlier if f]
         if 'ink' in act:
             row['ink'] = self.on_page(act['ink'], act['size'])
         self.history.append(row)
@@ -383,7 +388,7 @@ class Session:
             if row['status'] != 'superseded':
                 await self.see_first(row)
             previous = self.history[row['step']-2]['status'] if row['step'] > 1 else 'ACK'
-            if row['status'] != 'superseded' and self.outlived(row):
+            if row['status'] != 'superseded' and (self.outlived(row) or await self.elsewhere(row)):
                 row['status'] = 'superseded'
             if previous != 'ACK' and (row['needs_previous'] or row['follows'] and row['action'] != 'release'):
                 row['status'] = 'superseded'
@@ -394,6 +399,7 @@ class Session:
                     row['status'] = 'ACK'
                 except Exception as error:
                     row['status'] = 'unconfirmed '+(str(error).splitlines() or [''])[0][:90]
+            row.pop('seen', None)
             row['end_ms'] = self.ms()
             self.finished = row['step']
             self.ended.set()
@@ -420,11 +426,35 @@ class Session:
         first = next((r for r in self.history if r['reply'] == row['reply'] and r['action'] != 'ink'), row)  # that covers a lot itself
         if self.replaced <= first.get('start_ms', self.ms()):
             return False
+        self.cut_off(row, 'a large part of the screen changed while the commands of this reply ran, so the rest of them were not carried out')
+        return True
+
+    async def elsewhere(self, row):
+        """Whether a click or drag would hit something else than what the model saw there. Not when an input of ours came
+        between, which may have changed it on purpose, and not twice at one place: then the model has looked again."""
+        if 'seen' not in row:
+            return False
+        seen, before = row['seen']
+        since = self.history[seen.finished:row['step']-1]
+        if any(r['action'] not in ('move', 'sleep', 'wait') and r['status'] != 'superseded' for r in since):
+            return False
+        spot, last, self.sent_back = tuple(self.cursor), self.sent_back, None
+        if last and math.dist(spot, last) <= LINE:
+            return False
+        # A button may light up under the pointer, so look at the captures from before it came there.
+        came = next((r['start_ms'] for r in reversed(since) if r['action'] == 'move' and 'start_ms' in r), self.ms())
+        after = [f for f in self.frames if f.n > seen.n and self.ms(f.at) <= came]
+        if not await asyncio.to_thread(jumped, before, seen, after, round(spot[1])):
+            return False
+        self.sent_back = spot
+        self.cut_off(row, 'what is at this place changed after the screen you saw, so this and the rest of the reply were not carried out')
+        return True
+
+    def cut_off(self, row, reason):
+        """The rest of this reply no longer counts. The model is told once."""
         if self.cut != row['reply']:
             self.cut = row['reply']
-            self.refuse(SimpleNamespace(n=row['reply']), row, 'skipped', 'a large part of the screen changed while the commands '
-                        'of this reply ran, so the rest of them were not carried out', stale=True)
-        return True
+            self.refuse(SimpleNamespace(n=row['reply']), row, 'skipped', reason, stale=True)
 
     def point(self, kind):
         self.track.append(dict(kind=kind, x=round(self.cursor[0]), y=round(self.cursor[1]), t=self.ms()))
