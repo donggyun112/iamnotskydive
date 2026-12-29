@@ -18,15 +18,19 @@ def play(changes, step=.05, prepare=lambda s: None):
 
 class Tracking(unittest.TestCase):
     def test_starts_soon_and_ends_after_stillness(self):
-        self.assertTrue(play([0]*5+[50]*11).tracking)
-        self.assertTrue(play([50]*12+[0]*15).tracking)
-        self.assertFalse(play([50]*12+[0]*25).tracking)
+        self.assertTrue(play([0]*5+[50]*21).tracking)
+        self.assertTrue(play([50]*22+[0]*15).tracking)
+        self.assertFalse(play([50]*22+[0]*25).tracking)
 
     def test_things_that_appear_one_by_one_are_not_motion_for_long(self):
         one_by_one = ([50]*4+[0]*14)*3
-        self.assertTrue(play([50]*12+one_by_one[:30]).tracking)
-        self.assertFalse(play([50]*12+one_by_one).tracking)
-        self.assertTrue(play([50]*12+([50]*3+[0]*2)*20).tracking)
+        self.assertTrue(play([50]*22+one_by_one[:30]).tracking)
+        self.assertFalse(play([50]*22+one_by_one).tracking)
+        self.assertTrue(play([50]*22+([50]*3+[0]*2)*20).tracking)
+
+    def test_sliding_to_another_desktop_is_not_motion(self):
+        self.assertFalse(play([0]*20+[400_000]*12+[0]*20).tracking)
+        self.assertFalse(play([0]*20+[400_000]*12).tracking)
 
     def test_still_and_blinking_screens(self):
         self.assertFalse(play([0]*60).tracking)
