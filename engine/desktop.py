@@ -237,9 +237,11 @@ def inside(window):
 
 
 def is_system(window):
-    """The desktop, the Dock, the menu bar and open menus lie below or above the windows of the apps."""
+    """The desktop, the Dock, the menu bar and open menus lie below or above the windows of the apps. Above the menus are apps
+    again, with fields that float over everything."""
     for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionIncludingWindow, window[1]):
-        return not 0 <= w['kCGWindowLayer'] < Quartz.CGWindowLevelForKey(Quartz.kCGDockWindowLevelKey)
+        dock, menu = (Quartz.CGWindowLevelForKey(k) for k in (Quartz.kCGDockWindowLevelKey, Quartz.kCGPopUpMenuWindowLevelKey))
+        return w['kCGWindowLayer'] < 0 or dock <= w['kCGWindowLayer'] <= menu
     return False
 
 

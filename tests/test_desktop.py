@@ -17,6 +17,13 @@ class Clicks(unittest.TestCase):
                 desktop.Desktop.count(mac, button)
                 self.assertEqual(mac.pressed[-1], count, (now, at, button))
 
+    def test_an_app_that_floats_above_the_menus_is_not_the_system(self):
+        from engine import desktop
+        layers = {-2147483603: True, 0: False, 3: False, 20: True, 24: True, 101: True, 104: False}  # desktop to Skydive's field
+        for layer, system in layers.items():
+            with patch.object(desktop.Quartz, 'CGWindowListCopyWindowInfo', return_value=[dict(kCGWindowLayer=layer)]):
+                self.assertEqual(desktop.is_system((1, 2)), system, layer)
+
     def test_a_save_panel_takes_its_input_in_the_process_that_draws_it(self):
         from engine import desktop
         window = lambda pid, number, width, shown: dict(kCGWindowOwnerPID=pid, kCGWindowNumber=number, kCGWindowIsOnscreen=shown,
