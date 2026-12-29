@@ -19,6 +19,7 @@ from .screen import MAJOR, data_url, difference
 SYSTEM = dict(role='system', content=(Path(__file__).parent/'prompt.txt').read_text(encoding='utf-8'))
 # Only where something can be drawn over the screen.
 INK = (Path(__file__).parent/'ink.txt').read_text(encoding='utf-8')
+VOICE = (Path(__file__).parent/'voice.txt').read_text(encoding='utf-8')  # the same place has the microphone
 RECENT = 12  # ended commands a request reports
 KEEP = 30    # seconds a screen stays in the requests, where their size allows it
 ROOM = .8    # the share of the limit a cut leaves at the most
@@ -50,6 +51,8 @@ def facts(s, reply, answer):
                   browser_capture_rtt_ms=frame.rtt_ms, task_result=answer, previous_format_error=s.format_error,
                   saved_files=s.saved[:])
     result['user_messages'] = [{k: m[k] for k in ('at_ms', 'text')} for m in s.said]
+    if s.heard:
+        result['voice'] = dict(heard=s.heard, silent_ms=round(1000*s.silent()), **(dict(before=s.before) if s.before else {}))
     result = {k: v for k, v in result.items() if v not in (None, [])}
     result['latest'] = dict(screen=frame.view, held_modifiers=frame.modifiers)
     rows = s.history[max(0, frame.finished-RECENT):]
@@ -206,7 +209,7 @@ def fit(events, limit, same=(), empty=()):
 class Conversation:
     def __init__(self, folder, goal, named=None, ink=False):
         self.folder = Path(folder)
-        self.system = dict(SYSTEM, content=SYSTEM['content']+'\n\n'+INK) if ink else SYSTEM
+        self.system = dict(SYSTEM, content='\n\n'.join((SYSTEM['content'], INK, VOICE))) if ink else SYSTEM
         self.named, self.at = named, ''  # who is told of each step the work comes to, and the last one told
         self.events = []   # what requests contain, in the order it happened
         self.unseen = []   # replies that ended since the last request
@@ -247,7 +250,7 @@ class Conversation:
         if recalled:
             content += [text('The screen of the history item in task_result:'), recalled, text('The latest screen:')]
         content += [picture(jpg), text(said)]
-        if reply.n == 1:
+        if reply.n == 1 and not s.spoken:  # that one starts before the user has finished the sentence
             content.append(text(PLAN_FIRST))
         reply.request = content
         # What went away and came back looks the same, but it happened twice.

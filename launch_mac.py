@@ -25,12 +25,18 @@ async def follow(parent, work):
 
 
 async def listen(words):
-    """The field sends one line for each thing the user adds."""
+    """The field sends a line of JSON for each thing the user adds: typed text, all the microphone heard, or whether it is on."""
     lines = asyncio.StreamReader()
     await asyncio.get_running_loop().connect_read_pipe(lambda: asyncio.StreamReaderProtocol(lines), sys.stdin)
     async for line in lines:
-        if text := line.decode(errors='replace').strip():
-            words.put_nowait(text)
+        line = json.loads(line)
+        if 'listening' in line:
+            words.listening = line['listening']
+            if words.listening:
+                words.heard = words.done = ''
+            words.put_nowait('')  # play may be waiting
+        else:
+            words.put_nowait(engine.Heard(line['heard']) if 'heard' in line else line['said'])
 
 
 def folder():
@@ -50,21 +56,39 @@ def draw(item):
     print('ink', json.dumps(item), flush=True)
 
 
+async def request(words):
+    """The next thing the user wants: a goal, None when it is being said, or '' when nothing more can come."""
+    while words.listening or not words.empty():
+        text = await words.get()
+        if not isinstance(text, engine.Heard):
+            if text:
+                return text
+        elif words.news(text):
+            words.put_nowait(text)
+            return None
+    return ''
+
+
 async def play(goal, seconds, listening):
     """One session for each request. What comes just as one ends is the next request."""
-    words = asyncio.Queue()
+    words, status = engine.Words(), 'quiet'
+    words.listening = listening and not goal  # started by the microphone button
     ear = asyncio.create_task(listen(words)) if listening else None
     watch = asyncio.create_task(follow(os.getppid(), asyncio.current_task()))  # kept, or it could be collected
     async with Desktop(draw if listening else None) as screen:
         try:
             async with asyncio.timeout(seconds):
                 while True:
-                    status = await engine.run(screen, goal, folder(), words=words, named=name if listening else None)
-                    if words.empty():
+                    if not goal:
+                        if words.listening:
+                            print('idle', flush=True)
+                        goal = await request(words)
+                    if goal == '':
                         return status
-                    goal = words.get_nowait()
                     if listening:
                         name('')  # it has no plan yet
+                    status = await engine.run(screen, goal, folder(), words=words, named=name if listening else None)
+                    goal = None
         except TimeoutError:
             return 'stopped'
         finally:
@@ -79,7 +103,7 @@ def main():
     parser.add_argument('--seconds', type=float, help='stop after this time')
     parser.add_argument('--listen', action='store_true', help=argparse.SUPPRESS)  # the field adds to the request through stdin
     args = parser.parse_args()
-    if not args.goal:
+    if not args.goal and not args.listen:
         limit = ['--seconds', str(args.seconds)] if args.seconds else []
         return bar.run([sys.executable, str(ROOT/'launch_mac.py'), '--listen', *limit])
     if (ROOT/'.env').is_file():
@@ -89,7 +113,7 @@ def main():
     except (KeyboardInterrupt, asyncio.CancelledError):
         status = 'stopped'
     print(status)
-    return dict(done=0, blocked=2).get(status, 1)
+    return dict(done=0, blocked=2, quiet=3).get(status, 1)
 
 
 if __name__ == '__main__':

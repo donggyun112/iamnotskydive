@@ -68,9 +68,11 @@ native/build.sh
 .venv/bin/python launch_mac.py "Open the Calculator and work out 47 × 23 - 18"
 ```
 
-Without a goal, `launch_mac.py` shows a small field on the screen. Type what to do and press Enter. The button on the right starts dictation, and stops the agent while it works.
+Without a goal, `launch_mac.py` shows a small field on the screen. Type what to do and press Enter, or press the microphone and say it. The microphone stays on until you press it again, and the agent decides from your words when to start. The square button stops the agent and the microphone. Drag the field to move it.
 
-Allow Screen Recording and Accessibility for your terminal when macOS asks. Everything visible on the screen is sent to the model and saved in `runs/`. The agent can click and type in any app it sees, including a terminal. It borrows your own pointer for the Dock, the menu bar, the desktop and drags inside browsers.
+Voice needs macOS 26. Your Mac turns the speech into text itself, and only the text is sent to the model. The agent hears everyone near the microphone, and videos too.
+
+Allow Screen Recording, Accessibility and, for voice, the microphone for your terminal when macOS asks. Everything visible on the screen is sent to the model and saved in `runs/`. The agent can click and type in any app it sees, including a terminal. It borrows your own pointer for the Dock, the menu bar, the desktop and drags inside browsers.
 
 <details>
 <summary>Options and session recordings</summary>

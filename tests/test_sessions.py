@@ -144,11 +144,12 @@ class Added(unittest.IsolatedAsyncioTestCase):
         s.trace.close()
 
     async def test_the_field_reaches_the_work_through_stdin(self):
-        code = ("import asyncio,launch_mac\nasync def f():\n q=asyncio.Queue(); t=asyncio.create_task(launch_mac.listen(q))\n"
-                " print(await q.get(), await q.get())\nasyncio.run(f())")
+        code = ("import asyncio,launch_mac\nasync def f():\n q=launch_mac.engine.Words(); t=asyncio.create_task(launch_mac.listen(q))\n"
+                " print(await q.get(), await q.get(), repr(await q.get()), q.listening, type(await q.get()).__name__)\nasyncio.run(f())")
         process = await asyncio.create_subprocess_exec(sys.executable, '-c', code, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        out, _ = await asyncio.wait_for(process.communicate('더 크게\n\n빨리\n'.encode()), 20)
-        self.assertEqual(out.decode().strip(), '더 크게 빨리')
+        out, _ = await asyncio.wait_for(process.communicate(
+            '{"said": "더 크게"}\n{"said": "빨리"}\n{"listening": true}\n{"heard": "메모"}\n'.encode()), 20)
+        self.assertEqual(out.decode().strip(), "더 크게 빨리 '' True Heard")
 
 
 class Summary(unittest.IsolatedAsyncioTestCase):
@@ -211,6 +212,86 @@ class Summary(unittest.IsolatedAsyncioTestCase):
         await self.once(model)
         self.assertGreater(len(model.sides), 1)
         self.assertIsNone(self.chat.summary)
+
+
+class Speech(unittest.IsolatedAsyncioTestCase):
+    async def talk(self, model, *pieces, words=None):
+        """Pieces are what the microphone has heard so far, each with the seconds before it."""
+        words, out = words or engine.Words(), Path(tempfile.mkdtemp())
+        at = 0
+        for wait, heard in pieces:
+            at += wait
+            asyncio.get_running_loop().call_later(at, words.put_nowait, engine.Heard(heard))
+        with mock.patch('engine.Terra', return_value=model):
+            return await asyncio.wait_for(engine.run(Page(), None, out, words=words), 8), words
+
+    async def test_new_words_are_asked_about_at_once_and_an_older_done_does_not_count(self):
+        def answer(messages):
+            heard = state(messages).get('voice', {}).get('heard', '')
+            return 'done calendar\n' if 'calendar' in heard else 'done memo\n' if heard else ''
+        model = Model(*[answer]*9, think=.4)
+        status, words = await self.talk(model, (0, 'open the memo'), (.25, 'open the memo no the calendar'))
+        self.assertEqual(status, 'done')
+        voices = [state(m)['voice'] for _, m in model.asked if 'voice' in state(m)]
+        self.assertEqual(voices[-1]['heard'], 'open the memo no the calendar')
+        self.assertNotIn('before', voices[-1])
+        self.assertEqual((words.done, words.rest(words.done)), (words.heard, ''))
+        self.assertNotIn('first screen of the task', json.dumps(model.asked[0][1][1:]))
+        self.assertFalse(model.plans)
+
+    async def test_talk_that_asks_for_nothing_ends_quietly_and_is_kept_for_what_follows(self):
+        model = Model(*['']*30)
+        with mock.patch('engine.requests.QUIET', .3), mock.patch('engine.pace.RECHECK', .2):
+            status, words = await self.talk(model, (0, 'that file'))
+        self.assertEqual((status, words.done, words.heard), ('quiet', '', 'that file'))
+        self.assertLess(len(model.asked), 8)
+        self.assertFalse(words.news('That file.'))
+        self.assertTrue(words.news('that file open it'))
+        self.assertEqual(words.rest('that file open it'), 'that file open it')
+
+    async def test_a_new_piece_keeps_what_was_decided_and_ends_a_wait(self):
+        s = session()
+        frame(s)
+        s.asked = 1
+        for action in ('wait', 'click'):
+            s.history.append(dict(action=action, status='queued', reply=1))
+        spoke = s.spoke
+        s.listen('blue', '')
+        self.assertTrue(spoke.is_set())
+        self.assertEqual([r['status'] for r in s.history], ['queued', 'queued'])
+        self.assertFalse(s.outdated(1))
+        s.unheard = False
+        s.listen('Blue.', '')  # only the full stop is new
+        self.assertFalse(s.unheard)
+        s.trace.close()
+
+    def test_only_what_was_said_since_the_last_task(self):
+        async def rest(done, heard):
+            words = engine.Words()
+            words.done = done
+            return words.rest(heard)
+        for done, heard, new in (('메모 열어줘', '메모 열어줘. 아니 달력', '아니 달력'), ('이름 바꿔줘', '이름 바꿔 줘.', ''),
+                                 ('메모 열', '메모 열고 우유', '열고 우유'), ('메모 열러', '메모 열어 줘', '열어 줘'), ('', '메모', '메모'),
+                                 ('open the memo', 'Open the memo', '')):
+            self.assertEqual(asyncio.run(rest(done, heard)), new)
+
+    def test_the_starter_waits_for_words_and_ends_when_the_microphone_is_off(self):
+        import launch_mac
+
+        async def go():
+            words = engine.Words()
+            words.listening = True
+            words.put_nowait(engine.Heard('메모'))
+            self.assertIsNone(await launch_mac.request(words))
+            self.assertEqual(words.get_nowait(), '메모')  # left for the session
+            words.put_nowait('typed')
+            self.assertEqual(await launch_mac.request(words), 'typed')
+            waiting = asyncio.create_task(launch_mac.request(words))
+            await asyncio.sleep(0)
+            words.listening = False
+            words.put_nowait('')
+            self.assertEqual(await waiting, '')
+        asyncio.run(go())
 
 
 if __name__ == '__main__':

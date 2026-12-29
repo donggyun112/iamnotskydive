@@ -13,6 +13,8 @@ from .session import SPOKE, Duplicate, Refused, Stale
 REPEATS = 4  # the same line this many times in a row ends a reply
 TAPS = 40    # but a key may be meant that often, to erase or to step
 STUCK = 20  # replies in a row that say something and bring no input: the task is blocked. Empty ones only wait
+QUIET = 3    # seconds of silence after which speech that asked for nothing is over
+LEFT = 60    # and with something done for it. It may be waiting for a page to load
 
 
 @dataclass
@@ -82,10 +84,10 @@ class Requests:
                 paused = s.thinking or any(r['action'] == 'wait' for r in s.history[s.finished:])
                 said = len(s.said) > self.told  # goes out at once, whatever is under way
                 news = pace.news(s, last)  # may be gone again before the reply under way has ended
-                free = (len(active) < LANES and (overlapping or said or news or not current)
+                free = (len(active) < LANES and (overlapping or said or news or not current or s.unheard and s.thinking)
                         and (not overlapping or s.detail or time.monotonic() >= sent+gap))
                 frame = None
-                if free and (said or not paused) and (s.detail or said or s.again or not pace.resting(asked_at)):
+                if free and (said or s.unheard or not paused) and (s.detail or said or s.unheard or s.again or not pace.resting(asked_at)):
                     frame = self.next_frame(last)
                 # The next screen is closer than this one is old. Sending this one only adds delay.
                 if overlapping and frame and not s.detail and time.monotonic() > came+.02:
@@ -121,7 +123,7 @@ class Requests:
     def ask(self, frame):
         s = self.s
         s.asked += 1
-        s.again = False
+        s.again = s.unheard = False
         reply = Reply(n=s.asked, frame=frame, boundary=frame.finished, prior=len(s.history), closer=s.detail,
                       unseen=self.pace.overlapping and frame.finished < len(s.history))
         if s.detail:
@@ -162,6 +164,9 @@ class Requests:
             self.newest = reply.n
             s.format_error, s.only_planned = reply.format_error, reply.planned
             self.pace.replied(reply.acted)
+            if (s.spoken and not reply.acted and not s.stop and s.finished == len(s.history)
+                    and reply.frame.at-s.word_at > (LEFT if s.history else QUIET)):
+                s.stop = 'quiet'
         self.conversation.answered(reply, moving=self.pace.overlapping)
         s.log('reply', reply=reply.n, commands=reply.count, error=reply.format_error)
         if reply.count:
@@ -246,7 +251,7 @@ class Requests:
         if act['action'] == 'done':
             if reply.unseen:
                 raise Refused('completion needs a post-input observation')
-            if s.outdated(reply.n):
+            if s.outdated(reply.n) or s.heard and reply.n <= s.word_after:
                 raise Refused(SPOKE)
             s.admit(reply, act)
         else:

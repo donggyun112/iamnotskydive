@@ -29,6 +29,8 @@ ALIVE = ('queued', 'in flight', 'ACK')
 QUIET = ('move', 'sleep', 'wait', 'ink')  # these change nothing in an app
 BEFORE = 1.5, 1, .5  # seconds before the capture the model saw. What changed in each of these steps changes all the time
 SPOKE = 'the user has said something since'
+HEARD = 1000  # characters of what the microphone heard that a request holds
+BEFORE_THAT = 300  # and of what was dealt with earlier
 
 TEXT_FIELD = """()=>{
   let e=document.activeElement;
@@ -58,9 +60,14 @@ class Duplicate(Refused):
     """The same input is already on its way. Only this line is dropped, the reply is read on."""
 
 
+def letters(text):
+    return [c for c in text.casefold() if c.isalnum()]
+
+
 class Session:
-    def __init__(self, page, goal, out):
+    def __init__(self, page, goal, out, spoken=False):
         self.page, self.goal, self.out = page, goal, Path(out)
+        self.spoken = spoken      # the goal is what the user is saying right now
         self.started = time.monotonic()
         self.trace = (self.out/'trace.jsonl').open('w')
         self.size = (page.viewport_size['width'], page.viewport_size['height'])
@@ -94,6 +101,9 @@ class Session:
         # decisions
         self.stop = None
         self.said = []            # what the user added while the task ran
+        self.heard = self.before = ''  # what the microphone heard, and what of it was dealt with earlier
+        self.unheard = False      # no request has the newest of it yet
+        self.word_at, self.word_after = self.started, 0  # when the last word came, and the newest request then
         self.spoke = asyncio.Event()  # ends a pause under way
         self.owner = None         # the reply whose commands are being admitted
         self.asked = 0            # newest request
@@ -124,6 +134,22 @@ class Session:
             self.refuse(SimpleNamespace(n=number), row, 'skipped', SPOKE+', so the rest of the commands were not carried out', stale=True)
         self.spoke.set()
         self.spoke = asyncio.Event()
+
+    def listen(self, heard, before):
+        """Speech arrives piece by piece. What was decided before a piece stays, the model sees the rest and changes it itself."""
+        heard, self.before = heard[-HEARD:], before[-BEFORE_THAT:]
+        new = letters(heard) != letters(self.heard)  # a full stop is often put there later
+        self.heard = heard
+        if not new:
+            return
+        self.unheard, self.word_at, self.word_after = True, time.monotonic(), self.asked
+        self.log('heard', length=len(heard))
+        if self.finished < len(self.history) and self.history[self.finished]['action'] == 'wait':  # perhaps for this answer
+            self.spoke.set()
+            self.spoke = asyncio.Event()
+
+    def silent(self):
+        return time.monotonic()-self.word_at
 
     def outdated(self, number):
         """Whether that request went out before the newest thing the user said."""

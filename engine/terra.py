@@ -100,6 +100,8 @@ async def api_lanes():
 
 
 class Terra:
+    plans = True  # the first request of a task reasons
+
     async def open(self, log):
         self.log = log
         project = os.getenv('TERRA_CODEX')
@@ -144,7 +146,7 @@ class Terra:
             raise RuntimeError('connection closed')
         events = asyncio.Queue()
         self.replies[i] = number, events
-        think = think or number == 1
+        think = think or self.plans and number == 1
         body = payload(messages, think)
         data = json.dumps(codex_payload(body) if self.codex else body, ensure_ascii=False, separators=(',', ':'))
         await self.lanes[i].send(data)
