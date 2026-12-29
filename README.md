@@ -1,6 +1,6 @@
 # I Am Not Skydive
 
-**A browser-based reproduction of OpenAI Skydive’s real-time computer control.**
+**A reproduction of OpenAI Skydive’s real-time computer control, for a browser page or a whole Mac.**
 
 The agent keeps watching the screen as it acts. It can see a line take shape while it’s still drawing it.
 
@@ -10,7 +10,7 @@ The agent keeps watching the screen as it acts. It can see a line take shape whi
   <tr>
     <td><img src="docs/breakout.webp" alt="The agent moves the paddle to return the ball in Breakout"></td>
     <td><img src="docs/square.webp" alt="The agent clicks an orange square that jumps to a new position after each click"></td>
-    <td><img src="docs/sudoku.webp" alt="The agent fills in the missing digits on a Sudoku board"></td>
+    <td><img src="docs/sudoku.webp" alt="The agent thinks about an easy puzzle on sudoku.com, then fills in every missing digit without a mistake"></td>
   </tr>
 </table>
 
@@ -33,9 +33,11 @@ Each dot marks the moment a screenshot became available. In this 600 ms excerpt,
 
 </details>
 
-In Breakout, the ball keeps moving while the model thinks. The [scheduler](engine/pace.py) can send a fresh screenshot every 250 ms, with up to four requests in flight. The engine also reports the median delay from screen capture to the first input over recent turns. That helps the model predict where the ball will be when the paddle moves.
+In Breakout, the ball keeps moving while the model thinks. The [scheduler](engine/pace.py) can send a fresh screenshot every 250 ms, with up to six requests in flight. An input decided on a screen that is already out of date is dropped, and the model is told why. The engine also reports the median delay from screen capture to the first input over recent turns. That helps the model predict where the ball will be when the paddle moves.
 
-In Sudoku, the board stays still between moves, so the engine sends one request at a time. It keeps the last 30 seconds of [screen history](engine/conversation.py) in context when the token budget allows. The model can retrieve earlier screenshots on demand.
+In Sudoku, the board stays still between moves, so the engine normally sends one request at a time. The model reasons before its first reply to a new goal and answers every later screen right away. When a step needs working out, it replies `think`, and the engine lets it reason before the next reply. No other screens go out until then, unless you add something to the goal.
+
+The engine keeps the last 30 seconds of [screen history](engine/conversation.py) in context when the token budget allows. The model can retrieve earlier screenshots on demand.
 
 ## Run locally
 
