@@ -6,6 +6,7 @@ screen.py        captures and what changed between them
 pace.py          how often to ask, from how much the screen moves by itself
 conversation.py  what a request says and how it stays within its size
 terra.py         the open connections to the model
+agents.py        Claude Code or Codex in its place
 requests.py      asks, and hands over each command while the reply still arrives
 commands.py      the command lines the model may write
 session.py       admits commands and carries them out in order
@@ -16,6 +17,7 @@ viewer.py        shows the task in a window of its own
 """
 import asyncio
 
+from .agents import AGENTS, Turns
 from .conversation import Conversation
 from .requests import Requests
 from .session import SPOKEN, Session, letters
@@ -65,15 +67,16 @@ async def hear(s, conversation, words):
         conversation.save(dict(said=text, at_ms=s.said[-1]['at_ms']))
 
 
-async def run(page, goal, out, viewer=None, words=None, named=None):
+async def run(page, goal, out, viewer=None, words=None, named=None, agent=None):
     """Work on the goal until the model says it is done. Everything that happened is written to the folder `out`.
     `words` is a queue of what the user adds meanwhile, Words when a microphone is among it. Without a goal, the goal is what
-    that hears. `named` is called with each step of the plan it comes to.
+    that hears. `named` is called with each step of the plan it comes to. `agent` is 'claude' or 'codex' to let that do it.
 
     Returns 'done', 'blocked' when the model gets nowhere, or 'quiet' when what was heard asked for nothing. An error of the page or the service is raised after the inputs were released and the records written."""
     spoken, goal = goal is None, goal or SPOKEN
     s = Session(page, goal, out, spoken)
-    conversation, terra = Conversation(out, goal, named, ink=bool(getattr(page, 'ink', None))), Terra()
+    conversation = Conversation(out, goal, named, ink=bool(getattr(page, 'ink', None)))
+    terra = AGENTS[agent](s.out, conversation.system['content']) if agent else Terra()
     page.on('download', s.download)
     page.on('filechooser', lambda chooser: chooser.set_files([]))  # no file of the user's ever reaches the page
     terra.plans = not spoken  # nobody would wait that long for the first word
@@ -83,11 +86,12 @@ async def run(page, goal, out, viewer=None, words=None, named=None):
         await page.mouse.move(*s.cursor)
         if viewer:
             side.append(asyncio.create_task(follow(s, viewer)))
-        side.append(asyncio.create_task(summarize(s, conversation, terra)))
+        if not agent:  # those keep their own conversation
+            side.append(asyncio.create_task(summarize(s, conversation, terra)))
         if words:
             side.append(asyncio.create_task(hear(s, conversation, words)))
         watching, working = asyncio.create_task(s.observe()), asyncio.create_task(s.execute())
-        deciding = asyncio.create_task(Requests(s, conversation, terra).run())
+        deciding = asyncio.create_task((Turns if agent else Requests)(s, conversation, terra).run())
         side += [watching, working, deciding]
         await asyncio.wait([watching, working, deciding], return_when=asyncio.FIRST_COMPLETED)
         for task in (watching, working):

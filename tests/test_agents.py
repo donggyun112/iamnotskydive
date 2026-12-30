@@ -1,0 +1,98 @@
+"""Claude Code and Codex in place of Terra, without starting either."""
+import asyncio
+import tempfile
+import unittest
+from contextlib import aclosing
+from pathlib import Path
+
+import engine
+from engine.agents import AGENTS, Claude, Codex
+from tests.fakes import Page
+
+
+def said(text):
+    return dict(type='stream_event', event=dict(delta=dict(type='text_delta', text=text)))
+
+
+class Scripted(Claude):
+    """Answers each message with the next of its texts, a few letters at a time."""
+    def __init__(self, folder, system):
+        super().__init__(folder, system)
+        self.asked, self.calls, self.events = [], [], asyncio.Queue()
+        self.work = type('Work', (), dict(returncode=None))()
+
+    async def open(self, log):
+        self.log = log
+
+    async def close(self):
+        pass
+
+    async def send(self, message):
+        if message['type'] == 'control_request':
+            self.calls.append('interrupt')
+            return
+        self.asked.append((message['message']['content'], [*self.page.done]))
+        text = self.texts.pop(0)
+        for k in range(0, len(text), 5):
+            self.events.put_nowait(said(text[k:k+5]))
+        self.events.put_nowait(dict(type='result', is_error=False))
+
+    async def next(self):
+        return await self.events.get()
+
+
+class Agents(unittest.IsolatedAsyncioTestCase):
+    async def work(self, *texts):
+        page, made = Page(), []
+
+        class Agent(Scripted):
+            def __init__(self, *args):
+                super().__init__(*args)
+                self.page, self.texts = page, list(texts)
+                made.append(self)
+        AGENTS['scripted'] = Agent
+        self.addCleanup(AGENTS.pop, 'scripted')
+        with tempfile.TemporaryDirectory() as out:
+            status = await asyncio.wait_for(engine.run(page, 'go', Path(out), agent='scripted'), 20)
+        return status, page, made[0]
+
+    async def test_next_message_comes_after_every_command_of_the_last_reply(self):
+        status, page, agent = await self.work('move100,200\nclick\ntext hello\n', 'done it is there')
+        self.assertEqual(status, 'done')
+        self.assertEqual(len(agent.asked), 2)
+        content, before = agent.asked[1]
+        self.assertIn('hello', str(before))  # typed by then
+        self.assertIn('confirmed_commands', content[0]['text'])
+        self.assertEqual([p['type'] for p in content], ['text', 'image', 'text'])
+
+    async def test_a_wrong_line_is_told_and_the_task_goes_on(self):
+        status, _, agent = await self.work('I will click now.\nclick\n', 'done seen')
+        self.assertEqual(status, 'done')
+        self.assertIn('previous_format_error', agent.asked[1][0][0]['text'])
+        self.assertEqual(agent.calls, ['interrupt'])  # its rest does not answer the next message
+
+    async def test_rest_of_a_reply_that_is_called_off_is_not_read_as_the_next(self):
+        agent = Scripted(Path('.'), '')
+        agent.page, agent.texts, agent.log = Page(), ['one two three four', 'five'], lambda *a, **k: None
+        ask = [dict(role='user', content=[dict(type='input_text', text='x')])]
+        async with aclosing(agent.reply(ask, 1)) as first:
+            await anext(first)
+        self.assertEqual(''.join([t async for t in agent.reply(ask, 2)]), 'five')
+
+    def test_errors_of_the_programs_end_the_task(self):
+        with self.assertRaisesRegex(RuntimeError, 'limit'):
+            Claude('.', '').read(dict(type='result', is_error=True, result='usage limit'))
+        failed = dict(method='turn/completed', params=dict(turn=dict(status='failed', error=dict(message='limit'))))
+        with self.assertRaisesRegex(RuntimeError, 'limit'):
+            Codex('.', '').read(failed)
+        self.assertEqual(Codex('.', '').read(failed, stopped=True), ('', True))
+
+    async def test_claude_gets_no_tools_and_no_servers(self):
+        command = await Claude('.', 'x').command()
+        self.assertEqual(command[command.index('--tools')+1], '')
+        self.assertIn('--strict-mcp-config', command)
+        self.assertEqual(command[command.index('--setting-sources')+1], '')
+
+
+if __name__ == '__main__':
+    unittest.main()

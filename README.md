@@ -70,6 +70,8 @@ native/build.sh
 
 Without a goal, `launch_mac.py` shows a small field on the screen. Type what to do and press Enter, or press the microphone and say it. The microphone stays on until you press it again, and the agent decides from your words when to start. The square button stops the agent and the microphone. Drag the field to move it.
 
+Add `--agent claude` or `--agent codex` to let Claude Code or Codex do the work on its own login, without an OpenAI API key. It then goes step by step: its commands run, and it gets the result with the new screen. That is too slow for games.
+
 Voice needs macOS 26. Your Mac turns the speech into text itself, and only the text is sent to the model. The agent hears everyone near the microphone, and videos too.
 
 Allow Screen Recording, Accessibility and, for voice, the microphone for your terminal when macOS asks. Everything visible on the screen is sent to the model and saved in `runs/`. The agent can click and type in any app it sees, including a terminal. It borrows your own pointer for the Dock, the menu bar, the desktop and drags inside browsers.
