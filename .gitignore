@@ -8,3 +8,5 @@ runs/
 .DS_Store
 /native/cua/
 /native/target/
+*.egg-info/
+build/
