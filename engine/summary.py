@@ -8,7 +8,7 @@ from .conversation import KEEP, encode, picture, text
 
 SCREENS = 6     # of those that left, spread evenly
 TURNS = 100
-LONGEST = 1600  # characters
+LONGEST = 4000  # characters
 
 SYSTEM = dict(role='system', content=f"""You keep the memory of a computer task for the model that carries it out. The turns below have left
 its view. Rewrite the summary so far to include them. Write plain text in at most {LONGEST-400} characters, in this order:
