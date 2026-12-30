@@ -59,21 +59,26 @@ def data_url(jpg):
     return 'data:image/jpeg;base64,'+base64.b64encode(jpg).decode()
 
 
-def difference(one, other):
+def difference(one, other, bounds=None):
     """Changed pixels between two pictures the model got."""
     one, other = decode(one), decode(other)
     if one.shape != other.shape:
         return one.size
+    if bounds:
+        x, y, right, bottom = bounds
+        one, other = one[y:bottom, x:right], other[y:bottom, x:right]
+        if not one.size:
+            return OTHER+1
     return cv.countNonZero(cv.threshold(cv.cvtColor(cv.absdiff(one, other), cv.COLOR_BGR2GRAY), VISIBLE, 255, cv.THRESH_BINARY)[1])
 
 
-def jumped(before, seen, after, y):
+def jumped(before, seen, after, y, span=slice(None)):
     """Whether something in the line at this height became something else at once after the model saw it: a list that moved up,
     a dialog. What moves by itself changes little by little, and the model may have aimed at where it is going.
     `before` are three captures from before that. What changed each time changes always and says nothing. Twice is not enough:
     a click that removes a line and a new line that comes in are two changes."""
     def line(frame):
-        return cv.imdecode(np.frombuffer(frame.jpg, np.uint8), cv.IMREAD_GRAYSCALE)[max(0, y-LINE):y+LINE]
+        return cv.imdecode(np.frombuffer(frame.jpg, np.uint8), cv.IMREAD_GRAYSCALE)[max(0, y-LINE):y+LINE, span]
 
     def mask(one, other):
         return cv.threshold(cv.absdiff(one, other), VISIBLE, 255, cv.THRESH_BINARY)[1]

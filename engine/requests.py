@@ -36,6 +36,7 @@ class Reply:
     text: str = ''
     request: list = field(default_factory=list)
     format_error: str = None
+    window: tuple = None
 
 
 class Requests:
@@ -128,6 +129,8 @@ class Requests:
         s.again = s.unheard = False
         reply = Reply(n=s.asked, frame=frame, boundary=frame.finished, prior=len(s.history), closer=s.detail,
                       unseen=self.pace.overlapping and frame.finished < len(s.history))
+        if hasattr(s.page, 'input_window'):
+            reply.window = s.page.input_window()
         if s.detail:
             reply.think, s.detail, s.think, s.looked = s.think, False, False, reply.n
             s.thinking = reply.n if reply.think else s.thinking
@@ -200,7 +203,8 @@ class Requests:
                     reply.format_error = 'Repeated identical command. Reassess current pixels and execution history.'
                     return
                 try:
-                    if reply.last is None and act['action'] != 'release' and not self.pace.overlapping and reply.frame.n < s.effect:
+                    if (reply.last is None and act['action'] != 'release' and not self.pace.overlapping
+                            and reply.frame.n < s.effect and not await s.unchanged_window(reply, act)):
                         raise Stale('its screen did not show yet what the last input did')
                     if reply.unseen and act['action'] != 'release':
                         await self.look_first(reply, act)

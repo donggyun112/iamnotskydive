@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from playwright.async_api import Error as PlaywrightError
 
 from .commands import MODIFIERS, playwright_key
-from .screen import LINE, Changes, Frame, decode, jumped
+from .screen import LINE, OTHER, Changes, Frame, decode, difference, jumped
 
 STEP = 64        # pixels between two pointer positions while a button is down
 STEP_S = .004    # seconds between them
@@ -345,6 +345,29 @@ class Session:
             return waiting[-1]['target'] if waiting else tuple(round(v) for v in self.cursor)
         return None
 
+    def window_bounds(self, window, point):
+        if window and window == self.page.input_window(point):
+            left, top, right, bottom = window[1]
+            if point is None or left <= point[0] < right and top <= point[1] < bottom:
+                return window[1]
+
+    async def unchanged_window(self, reply, act):
+        """A change in another Mac window need not invalidate this one."""
+        if not reply.window or self.replaced > self.ms(reply.frame.at):
+            return False
+        if act['action'] in ('move', 'click'):
+            point = self.target(act)
+        elif act['action'] in ('key', 'text', 'hold'):
+            point = None
+        else:
+            return False
+        bounds = self.window_bounds(reply.window, point)
+        if not bounds:
+            return False
+        latest = self.frames[-1]
+        changed = await asyncio.to_thread(difference, reply.frame.jpg, latest.jpg, bounds)
+        return changed <= OTHER and latest.n >= self.effect
+
     def on_page(self, ink, size):
         """The same drawing in pixels of the page."""
         across, down = (s/v for s, v in zip(self.size, size))
@@ -392,7 +415,7 @@ class Session:
                    needs_previous=False)      # replaces a move that has to have worked
         if row['action'] in ('click', 'drag'):
             earlier = (next((f for f in reversed(self.frames) if f.at <= reply.frame.at-t), None) for t in BEFORE)
-            row['seen'] = reply.frame, [f for f in earlier if f]
+            row['seen'] = reply.frame, [f for f in earlier if f], reply.window
         if 'ink' in act:
             row['ink'] = self.on_page(act['ink'], act['size'])
         self.history.append(row)
@@ -461,7 +484,7 @@ class Session:
         between, which may have changed it on purpose, and not twice at one place: then the model has looked again."""
         if 'seen' not in row:
             return False
-        seen, before = row['seen']
+        seen, before, window = row['seen']
         since = self.history[seen.finished:row['step']-1]
         if any(r['action'] not in ('move', 'sleep', 'wait') and r['status'] != 'superseded' for r in since):
             return False
@@ -471,7 +494,9 @@ class Session:
         # A button may light up under the pointer, so look at the captures from before it came there.
         came = next((r['start_ms'] for r in reversed(since) if r['action'] == 'move' and 'start_ms' in r), self.ms())
         after = [f for f in self.frames if f.n > seen.n and self.ms(f.at) <= came]
-        if not await asyncio.to_thread(jumped, before, seen, after, round(spot[1])):
+        bounds = self.window_bounds(window, spot)
+        span = slice(bounds[0], bounds[2]) if bounds else slice(None)
+        if not await asyncio.to_thread(jumped, before, seen, after, round(spot[1]), span):
             return False
         self.sent_back = spot
         self.cut_off(row, 'what is at this place changed after the screen you saw, so this and the rest of the reply were not carried out')

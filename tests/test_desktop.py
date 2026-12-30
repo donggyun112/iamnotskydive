@@ -6,6 +6,17 @@ from unittest.mock import patch
 
 @unittest.skipUnless(sys.platform == 'darwin', 'only on a Mac')
 class Clicks(unittest.TestCase):
+    def test_only_scope_to_the_window_that_receives_the_input(self):
+        from engine import desktop
+        mac = SimpleNamespace(typing=(1, 2), held=None, target=lambda at: ((1, 2) if at == (50, 50) else (3, 4), 0, 0))
+        window = dict(kCGWindowOwnerPID=1, kCGWindowNumber=2, kCGWindowLayer=0, kCGWindowIsOnscreen=True,
+                      kCGWindowBounds=dict(X=10, Y=20, Width=300, Height=200))
+        with patch.object(desktop.Quartz, 'CGWindowListCopyWindowInfo', return_value=[window]):
+            self.assertEqual(desktop.Desktop.input_window(mac, (50, 50)), ((1, 2), (10, 20, 310, 220)))
+            self.assertIsNone(desktop.Desktop.input_window(mac, (60, 60)))  # covered by another window
+            window['kCGWindowIsOnscreen'] = False
+            self.assertIsNone(desktop.Desktop.input_window(mac))
+
     def test_only_a_quick_press_at_the_same_place_is_the_second_of_a_double_click(self):
         from engine import desktop
         mac = SimpleNamespace(pressed=(None, (0, 0), 0, 1), at=None)

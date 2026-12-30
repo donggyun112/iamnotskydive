@@ -180,6 +180,29 @@ class Replies(unittest.IsolatedAsyncioTestCase):
         await answer(r, after, 'key Enter\n')
         self.assertEqual(after.count, 1)
 
+    async def test_only_background_changes_spare_the_same_input_window(self):
+        s = self.s
+        window = (1, 2), (300, 200, 900, 600)
+        s.page.input_window = lambda point=None: window
+        before, *_ = self.r.ask(s.frames[-1])
+        s.effect = frame(s, 2, picture=jpg(30)).n
+        await answer(self.r, before, 'move400,300\nclick')
+        self.assertEqual(before.count, 2)
+
+    async def test_changed_target_unknown_window_or_external_move_still_stale(self):
+        s = self.s
+        window = (1, 2), (300, 200, 900, 600)
+        s.page.input_window = mock.Mock(return_value=window)
+        for n, (x, command, current) in enumerate([(400, 'text hello', window), (30, 'move15,300', window),
+                                                   (30, 'key Enter', None), (30, 'hold Meta', ((1, 3), window[1]))], 1):
+            before = reply(s, n, frame(s, 2*n))
+            before.window = window
+            s.page.input_window.return_value = current
+            s.effect = frame(s, 2*n+1, picture=jpg(x)).n
+            await answer(self.r, before, command)
+            self.assertEqual(before.count, 0, command)
+            self.assertTrue(s.refused[-1]['stale'])
+
     async def test_only_a_change_soon_after_a_click_or_key_is_its_effect(self):
         s = self.s
         s.history[:] = [dict(action='click', end_ms=1000), dict(action='move', end_ms=1010)]

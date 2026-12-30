@@ -372,15 +372,32 @@ class Desktop:
 
     # Mouse and keyboard
 
-    def target(self, below=0):
+    def input_window(self, point=None):
+        """Only scope comparisons to a known, visible application window."""
+        if not self.typing:
+            return None
+        if point is not None:
+            try:
+                if self.held or self.target(at=point)[0] != self.typing:
+                    return None
+            except Error:
+                return None
+        for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionIncludingWindow, self.typing[1]) or ():
+            if (w.get('kCGWindowIsOnscreen') and w['kCGWindowLayer'] == 0
+                    and (w['kCGWindowOwnerPID'], w['kCGWindowNumber']) == self.typing):
+                b = w['kCGWindowBounds']
+                x, y = b['X'], b['Y']
+                return self.typing, (max(0, int(x)), max(0, int(y)), int(x+b['Width']), int(y+b['Height']))
+
+    def target(self, below=0, at=None):
         """The window that gets the input, and where in it, as fractions."""
-        x, y = self.at
+        x, y = at or self.at
         # Asked of macOS, since some apps cover the whole screen with a clear window that lets the mouse through.
         number = self.held[1] if self.held else NSWindow.windowNumberAtPoint_belowWindowWithWindowNumber_(
             (x+.5, self.viewport_size['height']-y-.5), below)
         for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionIncludingWindow, number) if number else ():
             if w['kCGWindowOwnerPID'] in OURS:
-                return self.target(number)  # the model does not see it, so it means what is behind
+                return self.target(number, at)  # the model does not see it, so it means what is behind
             box = w['kCGWindowBounds']
             return ((w['kCGWindowOwnerPID'], number), min(1, max(0, (x-box['X'])/box['Width'])),
                     min(1, max(0, (y-box['Y'])/box['Height'])))

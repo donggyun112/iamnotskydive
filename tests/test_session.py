@@ -178,13 +178,15 @@ class Carrying(unittest.IsolatedAsyncioTestCase):
                 cv.circle(image, (ball, 396), 45, (0, 0, 200), -1)
             return cv.imencode('.jpg', image)[1].tobytes()
 
-        async def clicked(*pictures, between=(), late=False, again=False):
+        async def clicked(*pictures, between=(), late=False, again=False, window=None):
             """Three captures from before the one the model saw, that one, and what came after."""
             s, at = session(), monotonic()
             for n, picture in enumerate(pictures[:-1] if late else pictures, 1):
                 frame(s, n, picture=picture, at=at-2.5+.5*n if n < 5 else at-.4+.01*n)
                 if n == 4:
                     r = reply(s, 1)
+                    r.window = window
+                    s.page.input_window = lambda point=None: window
             if again:
                 s.sent_back = (1226, 396)
             async with working(s):
@@ -199,6 +201,9 @@ class Carrying(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('seen', s.history[-1])
             return s.history[-1]['status'] == 'ACK', s.again
         here, other = page(), page('Printer')
+        window = (1, 2), (700, 200, 1300, 600)
+        self.assertEqual(await clicked(here, here, here, here, other, window=window), (True, False))
+        self.assertEqual(await clicked(here, here, here, here, page(clock='Changed'), window=window), (False, True))
         self.assertEqual(await clicked(here, here, here, here, here), (True, False))
         self.assertEqual(await clicked(here, here, here, here, here, other, other), (False, True))
         self.assertEqual(await clicked(here, other, page('Mail'), here, other), (False, True))  # two changes, not one all the time

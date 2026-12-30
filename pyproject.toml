@@ -18,8 +18,6 @@ dependencies = [
 ]
 
 [tool.setuptools]
-# launch.py is the command-line entry for the apps; the MCP server imports it as a module.
-py-modules = ["launch"]
 packages = ["engine"]
 
 [tool.setuptools.package-data]
