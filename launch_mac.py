@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 import engine
-from engine import bar
+from engine import agents, bar
 from engine.desktop import Desktop
 
 ROOT = Path(__file__).resolve().parent
@@ -107,6 +107,8 @@ def main():
     args = parser.parse_args()
     if args.model and not args.agent:
         parser.error('--model needs --agent')
+    if args.model and not args.listen and args.model not in (names := asyncio.run(agents.models(args.agent))):  # the field has checked it
+        parser.error(f'{args.agent} has no model {args.model}. It has: '+', '.join(names))
     if not args.goal and not args.listen:
         limit = ['--seconds', str(args.seconds)] if args.seconds else []
         return bar.run([sys.executable, str(ROOT/'launch_mac.py'), '--listen', *limit, *(['--agent', args.agent] if args.agent else []),

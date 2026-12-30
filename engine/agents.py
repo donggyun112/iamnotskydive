@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import signal
+import tempfile
 import time
 from contextlib import suppress
 
@@ -142,6 +143,13 @@ class Claude(Agent):
                    dict(type='image', source=dict(type='base64', media_type='image/jpeg', data=value.split(',', 1)[1])) for kind, value in parts]
         await self.send(dict(type='user', message=dict(role='user', content=content)))
 
+    async def models(self):
+        await self.send(dict(type='control_request', request_id='models', request=dict(subtype='initialize')))
+        while (event := await self.next()).get('type') != 'control_response':
+            pass
+        found = event['response']['response']['models']
+        return list(dict.fromkeys(m[k] for k in ('value', 'resolvedModel') for m in found if m.get(k)))
+
     async def interrupt(self):
         await self.send(dict(type='control_request', request_id=f'stop-{time.monotonic_ns()}', request=dict(subtype='interrupt')))
 
@@ -191,6 +199,9 @@ class Codex(Agent):
                                input=[dict(type='text', text=value) if kind == 'text' else dict(type='image', url=value) for kind, value in parts])
         self.turn = turn['turn']['id']
 
+    async def models(self):
+        return [m['model'] for m in (await self.call('model/list'))['data']]
+
     async def interrupt(self):
         await self.send(dict(id='stop', method='turn/interrupt', params=dict(threadId=self.thread, turnId=self.turn)))
 
@@ -205,3 +216,14 @@ class Codex(Agent):
 
 
 AGENTS = dict(claude=Claude, codex=Codex)
+
+
+async def models(agent):
+    """The names it takes. A wrong one is only refused about 20 s after the first request."""
+    with tempfile.TemporaryDirectory() as folder:
+        program = AGENTS[agent](folder, '')
+        try:
+            await program.open(lambda *args, **data: None)
+            return await program.models()
+        finally:
+            await program.close()

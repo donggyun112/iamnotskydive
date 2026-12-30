@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from contextlib import aclosing
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import engine
 from engine.agents import AGENTS, Claude, Codex
@@ -122,6 +122,13 @@ class Agents(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, 'limit'):
             Codex('.', '').read(failed)
         self.assertEqual(Codex('.', '').read(failed, stopped=True), ('', True))
+
+    async def test_names_of_the_models(self):
+        agent = Claude('.', '')
+        agent.send, events = AsyncMock(), [dict(type='system'), dict(type='control_response', response=dict(response=dict(
+            models=[dict(value='haiku', resolvedModel='claude-haiku-5-5'), dict(value='claude-opus-5-5', resolvedModel='claude-opus-5-5')])))]
+        agent.next = AsyncMock(side_effect=events)
+        self.assertEqual(await agent.models(), ['haiku', 'claude-opus-5-5', 'claude-haiku-5-5'])
 
     async def test_claude_gets_no_tools_and_no_servers(self):
         command = await Claude('.', 'x').command()
