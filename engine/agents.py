@@ -11,6 +11,7 @@ from contextlib import suppress
 
 from .pace import RECHECK, SETTLE
 from .requests import Requests
+from .session import Refused
 
 SILENCE = 180  # seconds without any sign of life before a reply counts as lost
 ALONE = """
@@ -23,7 +24,8 @@ OFF = ('shell_tool', 'unified_exec', 'apps', 'plugins', 'hooks', 'memories', 'mu
 
 
 class Turns(Requests):
-    """One request after the other. The next one goes out when all commands of the last reply have ended."""
+    """One request after the other. The next one goes out when all commands of the last reply have ended, and at once when
+    the rest of a reply no longer counts."""
     async def run(self):
         s = self.s
         while not s.stop:
@@ -34,7 +36,7 @@ class Turns(Requests):
                 s.detail_next = True
                 while s.detail_next and not s.stop:
                     await s.fresh(time.monotonic())
-            frame = await s.fresh(time.monotonic()+(SETTLE if s.history else 0))
+            frame = await s.fresh(time.monotonic()+(0 if not s.history or s.again or len(s.said) > self.told else SETTLE))
             before = len(s.history)
             asked = self.ask(frame)
             s.log('request', reply=s.asked, frame=frame.n)
@@ -44,6 +46,28 @@ class Turns(Requests):
                    and not (s.stop or s.detail or s.again or s.unheard or self.answer or s.format_error or len(s.said) > self.told)):
                 await asyncio.sleep(.05)
         return s.stop
+
+    async def commands(self, reply, lines, arriving):
+        async for act in super().commands(reply, lines, self.while_it_counts(reply, arriving)):
+            yield act
+
+    async def while_it_counts(self, reply, arriving):
+        """The executor or the user may end a reply long before its last word, or even its first."""
+        s = self.s
+        while True:
+            step = asyncio.ensure_future(anext(arriving, None))
+            try:
+                while not step.done():
+                    await asyncio.wait([step], timeout=.05)
+                    if s.cut == reply.n or s.outdated(reply.n) and not (s.dragging() or s.held_keys):
+                        raise Refused('the rest of this reply no longer counts')
+            finally:
+                if not step.done():
+                    step.cancel()  # calls the reply off
+                    await asyncio.gather(step, return_exceptions=True)
+            if (text := step.result()) is None:
+                return
+            yield text
 
 
 class Agent:

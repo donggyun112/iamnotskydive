@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from contextlib import aclosing
 from pathlib import Path
+from unittest.mock import patch
 
 import engine
 from engine.agents import AGENTS, Claude, Codex
@@ -64,6 +65,41 @@ class Agents(unittest.IsolatedAsyncioTestCase):
         self.assertIn('hello', str(before))  # typed by then
         self.assertIn('confirmed_commands', content[0]['text'])
         self.assertEqual([p['type'] for p in content], ['text', 'image', 'text'])
+
+    async def test_a_reply_that_no_longer_counts_is_not_waited_for(self):
+        """The user speaks, or a command is found stale while it is carried out, and the model goes on writing for long."""
+        for end in ('said', 'cut'):
+            page, words = Page(), engine.Words()
+
+            class Slow(Scripted):
+                async def send(self, message):
+                    if message['type'] == 'control_request':
+                        self.events.put_nowait(dict(type='result', is_error=False))
+                        return await super().send(message)
+                    if self.asked:
+                        return await super().send(message)
+                    self.asked.append((message['message']['content'], []))
+                    self.events.put_nowait(said('move10,20\nmove30'))  # and then nothing for a long time
+
+                async def open(self, log):
+                    self.log = log
+                    asyncio.get_running_loop().call_later(.5, lambda: words.put_nowait('stop that') if end == 'said' else setattr(session[0], 'cut', 1))
+
+            made, session = [], []
+            def make(*args):
+                made.append(Slow(*args))
+                made[0].page, made[0].texts = page, ['done seen']
+                return made[0]
+            init = engine.Session.__init__
+            def remember(s, *args, **kw):
+                init(s, *args, **kw)
+                session.append(s)
+            AGENTS['scripted'] = make
+            self.addCleanup(AGENTS.pop, 'scripted', None)
+            with self.subTest(end), tempfile.TemporaryDirectory() as out, patch.object(engine.Session, '__init__', remember):
+                status = await asyncio.wait_for(engine.run(page, 'go', Path(out), words=words, agent='scripted'), 5)
+                self.assertEqual((status, made[0].calls, len(made[0].asked)), ('done', ['interrupt'], 2))
+                self.assertNotIn('30', str(page.done))  # half a line is not a command
 
     async def test_a_wrong_line_is_told_and_the_task_goes_on(self):
         status, _, agent = await self.work('I will click now.\nclick\n', 'done seen')
