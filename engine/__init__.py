@@ -67,16 +67,17 @@ async def hear(s, conversation, words):
         conversation.save(dict(said=text, at_ms=s.said[-1]['at_ms']))
 
 
-async def run(page, goal, out, viewer=None, words=None, named=None, agent=None):
+async def run(page, goal, out, viewer=None, words=None, named=None, agent=None, model=None):
     """Work on the goal until the model says it is done. Everything that happened is written to the folder `out`.
     `words` is a queue of what the user adds meanwhile, Words when a microphone is among it. Without a goal, the goal is what
-    that hears. `named` is called with each step of the plan it comes to. `agent` is 'claude' or 'codex' to let that do it.
+    that hears. `named` is called with each step of the plan it comes to. `agent` is 'claude' or 'codex' to let that do it,
+    with `model` if given.
 
     Returns 'done', 'blocked' when the model gets nowhere, or 'quiet' when what was heard asked for nothing. An error of the page or the service is raised after the inputs were released and the records written."""
     spoken, goal = goal is None, goal or SPOKEN
     s = Session(page, goal, out, spoken)
     conversation = Conversation(out, goal, named, ink=bool(getattr(page, 'ink', None)))
-    terra = AGENTS[agent](s.out, conversation.system['content']) if agent else Terra()
+    terra = AGENTS[agent](s.out, conversation.system['content'], model) if agent else Terra()
     page.on('download', s.download)
     page.on('filechooser', lambda chooser: chooser.set_files([]))  # no file of the user's ever reaches the page
     terra.plans = not spoken  # nobody would wait that long for the first word

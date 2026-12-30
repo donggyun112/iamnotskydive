@@ -74,8 +74,8 @@ class Agent:
     """What the engine needs of a model. A subclass knows how one of the two programs is started and spoken to."""
     plans = True  # they reason when they want to
 
-    def __init__(self, folder, system):
-        self.folder, self.system = folder, system+ALONE
+    def __init__(self, folder, system, model=None):
+        self.folder, self.system, self.model = folder, system+ALONE, model  # without one, what the program uses by itself
         self.work = None
 
     async def open(self, log):
@@ -135,7 +135,7 @@ class Claude(Agent):
     async def command(self):
         return ['claude', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--include-partial-messages', '--verbose',
                 '--system-prompt', self.system, '--effort', 'low', '--tools', '', '--strict-mcp-config', '--setting-sources', '',
-                '--disable-slash-commands', '--no-session-persistence']
+                '--disable-slash-commands', '--no-session-persistence', *(['--model', self.model] if self.model else [])]
 
     async def ask(self, parts):
         content = [dict(type='text', text=value) if kind == 'text' else
@@ -168,7 +168,7 @@ class Codex(Agent):
         await self.call('initialize', clientInfo=dict(name='iamnotskydive', version='0'))
         await self.send(dict(method='initialized'))
         thread = await self.call('thread/start', baseInstructions=self.system, cwd=str(self.folder), sandbox='read-only',
-                                 approvalPolicy='never', ephemeral=True)
+                                 approvalPolicy='never', ephemeral=True, model=self.model)
         self.thread = thread['thread']['id']
 
     async def next(self):

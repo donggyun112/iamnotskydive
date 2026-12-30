@@ -17,8 +17,8 @@ def said(text):
 
 class Scripted(Claude):
     """Answers each message with the next of its texts, a few letters at a time."""
-    def __init__(self, folder, system):
-        super().__init__(folder, system)
+    def __init__(self, folder, system, model=None):
+        super().__init__(folder, system, model)
         self.asked, self.calls, self.events = [], [], asyncio.Queue()
         self.work = type('Work', (), dict(returncode=None))()
 
@@ -128,6 +128,8 @@ class Agents(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(command[command.index('--tools')+1], '')
         self.assertIn('--strict-mcp-config', command)
         self.assertEqual(command[command.index('--setting-sources')+1], '')
+        self.assertNotIn('--model', command)
+        self.assertEqual((await Claude('.', 'x', 'some-model').command())[-2:], ['--model', 'some-model'])
 
 
 if __name__ == '__main__':

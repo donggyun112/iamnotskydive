@@ -69,7 +69,7 @@ async def request(words):
     return ''
 
 
-async def play(goal, seconds, listening, agent=None):
+async def play(goal, seconds, listening, agent=None, model=None):
     """One session for each request. What comes just as one ends is the next request."""
     words, status = engine.Words(), 'quiet'
     words.listening = listening and not goal  # started by the microphone button
@@ -87,7 +87,7 @@ async def play(goal, seconds, listening, agent=None):
                         return status
                     if listening:
                         name('')  # it has no plan yet
-                    status = await engine.run(screen, goal, folder(), words=words, named=name if listening else None, agent=agent)
+                    status = await engine.run(screen, goal, folder(), words=words, named=name if listening else None, agent=agent, model=model)
                     goal = None
         except TimeoutError:
             return 'stopped'
@@ -102,15 +102,19 @@ def main():
     parser.add_argument('goal', nargs='?', help='what to do')
     parser.add_argument('--seconds', type=float, help='stop after this time')
     parser.add_argument('--agent', choices=engine.AGENTS, help='let Claude Code or Codex do it, on its own login')
+    parser.add_argument('--model', help='the model that agent uses')
     parser.add_argument('--listen', action='store_true', help=argparse.SUPPRESS)  # the field adds to the request through stdin
     args = parser.parse_args()
+    if args.model and not args.agent:
+        parser.error('--model needs --agent')
     if not args.goal and not args.listen:
         limit = ['--seconds', str(args.seconds)] if args.seconds else []
-        return bar.run([sys.executable, str(ROOT/'launch_mac.py'), '--listen', *limit, *(['--agent', args.agent] if args.agent else [])])
+        return bar.run([sys.executable, str(ROOT/'launch_mac.py'), '--listen', *limit, *(['--agent', args.agent] if args.agent else []),
+                        *(['--model', args.model] if args.model else [])])
     if (ROOT/'.env').is_file():
         os.environ.setdefault('DOT_ENV', str(ROOT/'.env'))
     try:
-        status = asyncio.run(play(args.goal, args.seconds, args.listen, args.agent))
+        status = asyncio.run(play(args.goal, args.seconds, args.listen, args.agent, args.model))
     except (KeyboardInterrupt, asyncio.CancelledError):
         status = 'stopped'
     print(status)
