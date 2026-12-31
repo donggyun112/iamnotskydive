@@ -40,8 +40,10 @@ class Reply:
 
 
 class Requests:
-    def __init__(self, session, conversation, terra):
+    def __init__(self, session, conversation, terra, missing=None):
         self.s, self.conversation, self.terra = session, conversation, terra
+        self.missing = missing  # see check.py
+        self.objected = None    # inputs and messages of the user when it last found something
         self.pace = Pace()
         self.newest = 0       # newest reply that has ended
         self.answer = None    # to a memo or history line, for the next request
@@ -265,6 +267,18 @@ class Requests:
                 raise Refused('completion needs a post-input observation')
             if s.outdated(reply.n) or s.heard and reply.n <= s.word_after:
                 raise Refused(SPOKE)
+            now = len(s.history), len(s.said)
+            if self.missing and now != self.objected:  # a done repeated with no input since is the model's answer to it
+                s.admit(reply, act, final=False)
+                s.thinking = reply.n  # nobody else acts meanwhile
+                if left := await self.missing(s, self.conversation, reply, act['value']):
+                    if s.outdated(reply.n):
+                        raise Refused(SPOKE)
+                    self.objected = now
+                    self.answer = dict(done='not accepted', missing=left, next='Look at the goal again and do what is missing. Only if '
+                                       'the user did not ask for it, or it is already there, send done again without any input.')
+                    reply.acted = True
+                    return
             s.admit(reply, act)
         else:
             if s.stop or reply.n < max(s.newest, self.newest) or self.answer is not None:

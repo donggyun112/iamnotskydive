@@ -105,12 +105,13 @@ def requests(s, terra=None):
     return Requests(s, Conversation(s.out, s.goal), terra or Terra())
 
 
-async def play(terra, seconds=5, prepare=None, goal='Do it'):
+async def play(terra, seconds=5, prepare=None, goal='Do it', missing=None):
     """The whole engine on the fake page until the task ends or the time is up."""
     s = session(goal)
     if prepare:
         prepare(s)
     r = requests(s, terra)
+    r.missing = missing
     tasks = [asyncio.create_task(x) for x in (s.observe(), s.execute())]
     try:
         async with asyncio.timeout(seconds):

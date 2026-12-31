@@ -283,8 +283,8 @@ class Session:
         while not self.stop and self.owner == reply.n and self.full(reply, act):
             await self.ended.wait()
 
-    def admit(self, reply, act):
-        """Queue one command of a reply, or raise Refused."""
+    def admit(self, reply, act, final=True):
+        """Queue one command of a reply, or raise Refused. A done that is not final only finds out whether it would count."""
         newer = self.newer_move(reply, act)
         if self.owner not in (None, reply.n) and not (newer and self.owner < reply.n):
             raise Refused('another response is streaming an input sequence')
@@ -323,6 +323,8 @@ class Session:
         except Refused as error:
             self.refuse(reply, act, 'withheld', str(error), stale=isinstance(error, Stale))
             raise
+        if not final:
+            return None
         self.repeated.clear()
         reply.count += 1
         if act['action'] == 'done':

@@ -326,6 +326,38 @@ class Asking(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(told[3]['task_result']['items'][0]['output'], 'memo write roof red\n')
         self.assertEqual(sum(p['type'] == 'input_image' for p in terra.asked[3][1][-1]['content']), 2)
 
+    async def test_a_done_with_something_missing_goes_on(self):
+        checked, left = [], ['The reply was not sent.', '']
+
+        async def missing(s, conversation, one, evidence):
+            checked.append((evidence, s.stop, len(terra.asked)))
+            await asyncio.sleep(.1)
+            self.assertEqual(len(terra.asked), checked[-1][2])  # nobody asks meanwhile
+            return left.pop(0)
+        terra = Terra('done drafted\n', 'move9,9\nclick\n', 'done sent\n')
+        s, _ = await play(terra, missing=missing)
+        self.assertEqual((s.stop, [c[:2] for c in checked]), ('done', [('drafted', None), ('sent', None)]))
+        self.assertEqual(state(terra.asked[1][1])['task_result']['missing'], 'The reply was not sent.')
+        self.assertEqual([h['action'] for h in s.history], ['move', 'click'])
+
+    async def test_a_done_said_again_without_input_is_the_answer(self):
+        checked = []
+
+        async def missing(*_):
+            checked.append(1)
+            return 'The sound is off.'
+        s, _ = await play(Terra('done it plays\n', 'done nobody asked for sound\n'), missing=missing)
+        self.assertEqual((s.stop, len(checked)), ('done', 1))
+
+    async def test_what_the_user_says_during_the_check_counts(self):
+        async def missing(s, *_):
+            if not s.said:
+                s.hear('and louder')
+            return ''
+        terra = Terra('done it plays\n', 'click\n', 'done it is loud\n')
+        s, _ = await play(terra, missing=missing)
+        self.assertEqual((s.stop, len(terra.asked), len(s.history)), ('done', 3, 1))
+
     async def test_a_lost_reply_is_asked_for_again_until_too_many_are(self):
         s, _ = await play(Terra('move1,1\n', None, 'done fine\n'))
         self.assertEqual(s.stop, 'done')

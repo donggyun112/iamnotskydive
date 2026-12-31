@@ -155,7 +155,7 @@ class Terra:
 
     async def reply(self, messages, number, side=False, think=False):
         """Yields the text as it arrives. Ends only when the reply is complete."""
-        while not side and not self.idle:
+        while SIDE in self.replies if side else not self.idle:
             self.freed.clear()
             await asyncio.wait_for(self.freed.wait(), SILENCE)
         i = SIDE if side else self.idle.pop()

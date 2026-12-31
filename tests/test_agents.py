@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import engine
+from engine import check
 from engine.agents import AGENTS, Claude, Codex
 from tests.fakes import Page
 
@@ -43,7 +44,7 @@ class Scripted(Claude):
 
 
 class Agents(unittest.IsolatedAsyncioTestCase):
-    async def work(self, *texts):
+    async def work(self, *texts, verdicts=('complete',)):
         page, made = Page(), []
 
         class Agent(Scripted):
@@ -51,11 +52,27 @@ class Agents(unittest.IsolatedAsyncioTestCase):
                 super().__init__(*args)
                 self.page, self.texts = page, list(texts)
                 made.append(self)
+                if len(made) > 1:
+                    self.texts = [verdicts.pop(0)]
         AGENTS['scripted'] = Agent
         self.addCleanup(AGENTS.pop, 'scripted')
+        verdicts = list(verdicts)
         with tempfile.TemporaryDirectory() as out:
             status = await asyncio.wait_for(engine.run(page, 'go', Path(out), agent='scripted'), 20)
+        self.made = made
         return status, page, made[0]
+
+    async def test_another_one_checks_whether_it_is_complete(self):
+        status, page, agent = await self.work('done drafted', 'move100,200\nclick\n', 'done sent',
+                                              verdicts=('missing: It was not sent.', 'complete'))
+        self.assertEqual((status, len(agent.asked), len(self.made)), ('done', 3, 3))
+        self.assertIn('"missing":"It was not sent."', agent.asked[1][0][0]['text'])
+        (content, _), = self.made[1].asked
+        self.assertIn('"goal":"go"', content[0]['text'])
+        self.assertEqual((content[1]['type'], self.made[1].system), ('image', check.SYSTEM))
+
+    async def test_it_ends_when_the_check_does_not_answer(self):
+        self.assertEqual((await self.work('done it is there', verdicts=[]))[0], 'done')
 
     async def test_next_message_comes_after_every_command_of_the_last_reply(self):
         status, page, agent = await self.work('move100,200\nclick\ntext hello\n', 'done it is there')
@@ -96,7 +113,8 @@ class Agents(unittest.IsolatedAsyncioTestCase):
                 session.append(s)
             AGENTS['scripted'] = make
             self.addCleanup(AGENTS.pop, 'scripted', None)
-            with self.subTest(end), tempfile.TemporaryDirectory() as out, patch.object(engine.Session, '__init__', remember):
+            with self.subTest(end), tempfile.TemporaryDirectory() as out, patch.object(engine.Session, '__init__', remember), \
+                    patch.object(engine, 'missing', AsyncMock(return_value='')):
                 status = await asyncio.wait_for(engine.run(page, 'go', Path(out), words=words, agent='scripted'), 5)
                 self.assertEqual((status, made[0].calls, len(made[0].asked)), ('done', ['interrupt'], 2))
                 self.assertNotIn('30', str(page.done))  # half a line is not a command

@@ -14,14 +14,17 @@ commands.py      the command lines the model may write
 session.py       admits commands and carries them out in order
 notes.py         memo and history commands, also over earlier sessions
 summary.py       keeps what left the requests as a short text
+check.py         looks whether the goal is reached when the model says so
 ink.py           text and drawings over the screen, for the user
 settings.py      what the user chose, and the API keys
 window.py        shows that
 viewer.py        shows the task in a window of its own
 """
 import asyncio
+from functools import partial
 
 from .agents import AGENTS, Turns
+from .check import missing
 from .claude import Claude
 from .conversation import Conversation
 from .requests import Requests
@@ -98,7 +101,7 @@ async def run(page, goal, out, viewer=None, words=None, named=None, agent=None, 
         if words:
             side.append(asyncio.create_task(hear(s, conversation, words)))
         watching, working = asyncio.create_task(s.observe()), asyncio.create_task(s.execute())
-        deciding = asyncio.create_task((Turns if agent else Requests)(s, conversation, terra).run())
+        deciding = asyncio.create_task((Turns if agent else Requests)(s, conversation, terra, partial(missing, model=terra)).run())
         side += [watching, working, deciding]
         await asyncio.wait([watching, working, deciding], return_when=asyncio.FIRST_COMPLETED)
         for task in (watching, working):

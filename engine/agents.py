@@ -8,7 +8,7 @@ import os
 import signal
 import tempfile
 import time
-from contextlib import suppress
+from contextlib import aclosing, suppress
 
 from .pace import RECHECK, SETTLE
 from .requests import Requests
@@ -103,6 +103,11 @@ class Agent:
 
     async def reply(self, messages, number, side=False, think=False):
         """Yields the text as it arrives. When the reader stops earlier, the rest is called off, or it would answer the next message."""
+        if side:
+            async with aclosing(self.aside(messages)) as arriving:
+                async for text in arriving:
+                    yield text
+            return
         parts = [('text', p['text']) if p['type'] == 'input_text' else ('image', p['image_url']) for p in messages[-1]['content']]
         await self.ask(parts)
         self.log('sent', reply=number)
@@ -121,6 +126,17 @@ class Agent:
                     async with asyncio.timeout(20):
                         while not self.read(await self.next(), stopped=True)[1]:
                             pass
+
+    async def aside(self, messages):
+        """The answer to something that is not part of its conversation, from another one of its kind."""
+        other = type(self)(self.folder, '', self.model)
+        other.system = messages[0]['content']
+        try:
+            await other.open(self.log)
+            async for text in other.reply(messages, 0):
+                yield text
+        finally:
+            await other.close()
 
     async def close(self):
         if self.work and self.work.returncode is None:
