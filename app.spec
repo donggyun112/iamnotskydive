@@ -1,6 +1,7 @@
 # Makes "build/I Am Not Skydive.app" for this kind of Mac, with Python and all it needs inside. After native/build.sh:
 #   pip install pyinstaller && pyinstaller --noconfirm --distpath build app.spec
 # It is signed for this Mac only. macOS takes each new build for another app, so its permissions must be given again.
+import ctypes
 import subprocess
 import tomllib
 from pathlib import Path
@@ -68,7 +69,15 @@ BUNDLE(
     COLLECT(program, found.binaries, found.datas, name=NAME), name=NAME+'.app', icon=icon(),
     bundle_identifier='io.github.iamnotskydive', version=tomllib.loads((ROOT/'pyproject.toml').read_text())['project']['version'],
     info_plist=dict(
-        LSUIElement=True,  # no Dock icon
+        LSUIElement=True,  # the field asks for a Dock icon (engine/bar.py), the work it starts must not have a second one
         LSMinimumSystemVersion='14.0',
         NSMicrophoneUsageDescription='It writes down what you say after you press the microphone.',
         NSSpeechRecognitionUsageDescription='It writes down what you say after you press the microphone.'))
+
+# PyInstaller takes away where the bridge finds the Swift of macOS. A change ends the signature, so sign again.
+app = Path(DISTPATH)/f'{NAME}.app'
+bridge = app/'Contents/Frameworks'/NATIVE/'libcuabridge.dylib'
+subprocess.run(['install_name_tool', '-add_rpath', '/usr/lib/swift', bridge], check=True)
+for part in (bridge, app):
+    subprocess.run(['codesign', '--force', '--sign', '-', part], check=True)
+ctypes.CDLL(str(bridge))  # no app without it
