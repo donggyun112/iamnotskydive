@@ -33,10 +33,10 @@ def request(op, value):
     """A memo or history line."""
     verb, _, arg = value.strip().partition(' ')
     arg = arg.strip()
-    if op == 'memo' and verb in ('read', 'write', 'append'):
+    if op == 'memo' and verb in ('read', 'write', 'append', 'delete'):
         name, _, text = arg.partition(' ')
-        if not re.fullmatch(r'[\w.-]{1,64}', name) or len(text) > 2048 or bool(text) != (verb != 'read'):
-            raise ValueError('expected memo read NAME or memo write/append NAME TEXT')
+        if not re.fullmatch(r'[\w.-]{1,64}', name) or len(text) > 2048 or bool(text) != (verb in ('write', 'append')):
+            raise ValueError('expected memo read/delete NAME or memo write/append NAME TEXT')
         return dict(action=op, verb=verb, name=name, text=text)
     if op == 'history' and verb in ('items', 'item'):  # each session has one window
         match = re.fullmatch(r'(?:session([0-9]{1,6}))?(?:(?:^|[ /])window0)?(?:(?:^|[ /])(?:item)?([0-9]{1,15}))?(?: text)?', arg)

@@ -14,6 +14,7 @@ from pathlib import Path
 from PIL import Image
 
 from .commands import FORMAT
+from .notes import remembered
 from .screen import MAJOR, data_url, difference
 
 SYSTEM = dict(role='system', content=(Path(__file__).parent/'prompt.txt').read_text(encoding='utf-8'))
@@ -133,6 +134,10 @@ def has_summary(message):
     return message['role'] == 'user' and 'summary' in json.loads(message['content'][0]['text'])
 
 
+def has_memory(message):
+    return message['role'] == 'user' and '"memory":{' in message['content'][0]['text']
+
+
 def capture_ms(message):
     return json.loads(message['content'][0]['text'])['capture_ms']
 
@@ -145,7 +150,7 @@ def place(message, why=None):
     return dict(role='user', content=[text(encode(dict(
         observation_turn=turn, capture_ms=state['capture_ms'],
         screen=why or f'no longer shown, history item {turn} shows it again',
-        **{k: state[k] for k in ('summary',) if k in state})))])
+        **{k: state[k] for k in ('summary', 'memory') if k in state})))])
 
 
 def tidy(message, same, empty):
@@ -221,6 +226,7 @@ class Conversation:
         self.summary = None  # of the turns up to `through`, see summary.py
         self.through = 0
         self.untold = False  # no request has that summary yet
+        self.memory = bool(remembered(self.folder))  # from earlier tasks. What this one adds it knows
         self.save(dict(goal=goal, system=self.system['content']))
 
     def save(self, row):
@@ -241,6 +247,8 @@ class Conversation:
         state['observation_turn'] = reply.n
         if self.untold:
             state['summary'], self.untold = dict(through_turn=self.through, text=self.summary), False
+        if self.memory and not any(map(has_memory, self.events)):  # at the start, and again once that has left
+            state['memory'] = remembered(self.folder)
         if self.unseen:
             state['preceding_assistant_replies_to_turns'] = self.unseen
             self.unseen = []

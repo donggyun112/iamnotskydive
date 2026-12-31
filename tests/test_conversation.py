@@ -166,6 +166,10 @@ class Requests(unittest.TestCase):
         self.assertEqual(look('memo', 'read', name='roof')['body'], 'red\nblue')
         self.assertEqual(look('memo', 'search', 'BLUE'), dict(names=['roof']))
         self.assertIn('error', look('memo', 'write', 'x'*5000, name='roof'))
+        look('memo', 'append', 'blue', name='roof')  # said twice by replies that overlap
+        self.assertEqual(look('memo', 'read', name='roof')['body'], 'red\nblue')
+        look('memo', 'delete', name='roof')
+        self.assertEqual((look('memo', 'list')['names'], look('memo', 'read', name='roof')['body']), ([], None))
 
 
 class Service(unittest.IsolatedAsyncioTestCase):

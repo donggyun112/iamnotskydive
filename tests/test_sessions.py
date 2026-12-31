@@ -12,7 +12,7 @@ from unittest import mock
 import engine
 from engine.commands import Lines
 from engine.conversation import Conversation, tokens
-from engine.notes import look_up
+from engine.notes import look_up, remembered
 from engine.session import Session
 from engine.summary import summarize
 from tests.fakes import Page, Terra, frame, jpg, reply, session
@@ -76,6 +76,34 @@ class Earlier(unittest.TestCase):
 
     def look(self, line):
         return look_up(self.folder(3), [], 'Now', ask(line))
+
+    def test_a_later_task_is_told_what_was_noted(self):
+        def told(day, count=1, limit=20_000):
+            s = session()
+            s.out = self.folder(day)
+            chat, states = Conversation(s.out, 'Now'), []
+            for n in range(1, count+1):
+                r = reply(s, n, frame(s, n))
+                messages = chat.ask(s, r, None, limit)
+                states.append(json.loads(messages[-1]['content'][0]['text']).get('memory'))
+                r.text = f'move{n},1\n'
+                chat.answered(r)
+                if n == 2:
+                    look_up(s.out, [], 'Now', ask('memo append memory Speaks Korean.'))
+            s.trace.close()
+            return states
+        self.assertEqual(told(3), [None])
+        self.look('memo write memory Likes the "window" seat.')
+        self.look('memo write trains Line 2 is faster.')
+        noted = dict(text='Likes the "window" seat.', other_notes=['trains'])
+        self.assertEqual(told(4, 6), [noted, None, None, None, None, None])  # once, so that the cache holds
+        noted['text'] += '\nSpeaks Korean.'
+        self.assertEqual(told(5), [noted])
+        again = [m for m in told(5, 60, 3000) if m]
+        self.assertGreater(len(again), 1)  # and again once it has left a long task
+        self.assertEqual(again[-1], noted)
+        self.assertEqual(oct((self.runs/'memory-mac.sqlite3').stat().st_mode)[-3:], '600')
+        self.assertIsNone(remembered(self.runs/'pong-20260105-000000'))  # another kind
 
     def test_the_sessions_before_this_one(self):
         self.assertEqual(self.look('history windows')['sessions'], [
@@ -212,7 +240,7 @@ class Summary(unittest.IsolatedAsyncioTestCase):
         for n in range(12, 60):
             messages = self.ask(n)
             self.assertEqual(self.summaries(messages), [dict(through_turn=gone[-1], text='The roof is red.')])
-            self.assertLessEqual(sum(map(tokens, messages)), 6_800)
+            self.assertLessEqual(sum(map(tokens, messages[1:])), 2_895)  # without the system prompt
 
     async def test_a_newer_one_replaces_it(self):
         self.ask(*range(1, 12))

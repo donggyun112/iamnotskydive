@@ -7,6 +7,8 @@ from contextlib import closing
 from .session import SPOKEN
 
 PAST = 20  # sessions that are listed and searched
+MAIN = 'memory'  # the note every task is shown at its start
+SESSION = r'(.+)-[0-9]{8}-[0-9]{6}'
 
 
 def look_up(folder, turns, goal, ask):
@@ -18,12 +20,27 @@ def look_up(folder, turns, goal, ask):
             return earlier(folder, ask)
         found = history(turns, goal, ask['verb'], ask['text'])
         return search(folder, ask['text'], found) if ask['verb'] == 'search' else found
-    return memo(folder/'notes.sqlite3', ask)
+    return memo(notebook(folder), ask)
+
+
+def notebook(folder):
+    """The file with the notes. All sessions of a kind have one together."""
+    kind = re.fullmatch(SESSION, folder.name)
+    return folder.with_name(f'memory-{kind[1]}.sqlite3') if kind else folder/'notes.sqlite3'
+
+
+def remembered(folder):
+    """What a task is told of the notes at its start, None without any."""
+    if not notebook(folder).exists():
+        return None
+    body = memo(notebook(folder), dict(verb='read', name=MAIN))['body']
+    others = [name for name in memo(notebook(folder), dict(verb='list', text=''))['names'] if name != MAIN]
+    return {k: v for k, v in dict(text=body, other_notes=others).items() if v} or None
 
 
 def sessions(folder):
     """The finished and broken off sessions before this one, by number. session1 is the oldest."""
-    kind = re.fullmatch(r'(.+)-[0-9]{8}-[0-9]{6}', folder.name)
+    kind = re.fullmatch(SESSION, folder.name)
     if not kind:
         return {}
     alike = re.compile(re.escape(kind[1])+'-[0-9]{8}-[0-9]{6}')
@@ -125,6 +142,7 @@ def history(turns, goal, verb, query):
 
 def memo(path, ask):
     verb = ask['verb']
+    path.touch(mode=0o600)
     with closing(sqlite3.connect(path)) as db, db:
         db.execute('CREATE TABLE IF NOT EXISTS notes (name TEXT PRIMARY KEY, body TEXT)')
         if verb in ('list', 'search'):
@@ -133,6 +151,11 @@ def memo(path, ask):
         row = db.execute('SELECT body FROM notes WHERE name=?', (ask['name'],)).fetchone()
         if verb == 'read':
             return dict(name=ask['name'], body=row[0] if row else None)
+        if verb == 'delete':
+            db.execute('DELETE FROM notes WHERE name=?', (ask['name'],))
+            return dict(deleted=ask['name'])
+        if row and verb == 'append' and ask['text'] in row[0].splitlines():  # replies that overlap may say the same
+            return dict(saved=ask['name'], length=len(row[0]))
         body = row[0]+'\n'+ask['text'] if row and verb == 'append' else ask['text']
         if len(body) > 4096:
             return dict(error='note exceeds 4096 characters')

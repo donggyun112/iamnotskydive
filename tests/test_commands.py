@@ -56,7 +56,7 @@ class Commands(unittest.TestCase):
     def test_anything_else_is_an_error(self):
         for line in ('move12', 'move-1,2', 'click 1,2', 'drag 1,2 3,4', 'drag up', 'path linear 1,2 3,4', 'inspect 3,4', 'hold xy', 'press', 'press Enter',
                      'key F5', 'key c', 'scroll up', 'scroll 1,', 'scroll 1,2,3', 'sleep99999', 'wait soon', 'Clicking now', '{"action":"click"}', 'done',
-                     'memo write ../x y', 'memo read a b', 'history item x', 'release all', 'text'):
+                     'memo write ../x y', 'memo read a b', 'memo delete', 'memo delete a b', 'history item x', 'release all', 'text'):
             with self.subTest(line), self.assertRaises(ValueError):
                 read(line+'\n')
 
