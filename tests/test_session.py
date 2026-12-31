@@ -1,7 +1,7 @@
 import asyncio
 import contextlib
 import unittest
-from time import monotonic
+from time import monotonic, sleep
 
 import cv2 as cv
 import numpy as np
@@ -16,6 +16,17 @@ CLICK, RELEASE, DRAG = dict(action='click'), dict(action='release'), dict(action
 
 def move(x, y=300):
     return dict(action='move', x=x, y=y, size=(1024, 660))
+
+
+async def arrive():
+    """On a Mac the pointer takes a while."""
+    await asyncio.sleep(.02)
+
+
+async def carried(s, steps):
+    async with asyncio.timeout(3):
+        while s.finished < steps:
+            await asyncio.sleep(.001)
 
 
 @contextlib.asynccontextmanager
@@ -58,6 +69,99 @@ class Carrying(unittest.IsolatedAsyncioTestCase):
         elsewhere, there = jpg(100), jpg(660)  # the click is at 688,445
         self.assertLess(await keys(BLANK, elsewhere, there), 1000*SEEN-100)
         self.assertGreaterEqual(await keys(elsewhere), 1000*SEEN-10)  # it never shows there
+
+    async def test_what_is_called_off_while_it_waits_is_not_sent(self):
+        async def waiting(before, act, then):
+            s = session()
+            s.page.arrive = arrive
+            frame(s)
+            r = reply(s)
+            async with working(s):
+                s.admit(r, before)
+                await carried(s, 1)
+                s.admit(r, act)
+                await asyncio.sleep(.05)
+                self.assertEqual(s.history[1]['status'], 'queued')
+                then(s)
+                await asyncio.sleep(.01)
+                frame(s, 2, picture=jpg(660))
+            self.assertEqual(s.history[1]['status'], 'superseded')
+            self.assertNotIn('start_ms', s.history[1])
+            return [action for action, *_ in s.page.done], s
+        text, everything = dict(action='text', value='TEST'), dict(action='key', value='ctrl+a')
+        stop, another = lambda s: s.hear('Stop'), lambda s: setattr(s, 'replaced', s.ms())
+        for then in (stop, another):
+            self.assertEqual((await waiting(CLICK, text, then))[0], ['down', 'up'])
+            self.assertEqual((await waiting(move(300), everything, then))[0], ['move'])
+            self.assertEqual((await waiting(move(300), CLICK, then))[0], ['move'])
+        done, s = await waiting(CLICK, text, another)
+        self.assertEqual([x['stale'] for x in s.refused], [True])  # and the model is told
+
+    async def test_a_key_of_a_new_reply_ends_too_when_another_screen_comes_while_it_waits(self):
+        s = session()
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            s.admit(r, CLICK)
+            await carried(s, 1)
+            s.owner = None
+            s.admit(reply(s, 2), dict(action='key', value='Enter'))
+            await asyncio.sleep(.05)
+            s.replaced = s.ms()
+            frame(s, 2, picture=jpg(660))
+        self.assertEqual([h['status'] for h in s.history], ['ACK', 'superseded'])
+
+    async def test_a_button_that_lights_up_under_the_pointer_is_not_the_effect_of_the_click(self):
+        s = session()
+        s.page.arrive = arrive
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            for act in (move(512, 330), CLICK, dict(action='key', value='5')):
+                s.admit(r, act)
+            await carried(s, 1)
+            await asyncio.sleep(.01)
+            self.assertEqual(s.finished, 1)
+            frame(s, 2, picture=jpg(660))  # lit up
+            await carried(s, 2)
+            await asyncio.sleep(.05)
+            frame(s, 3, picture=jpg(660))
+            await asyncio.sleep(.05)
+            self.assertEqual(s.finished, 2)
+            frame(s, 4)  # now the click shows
+            await carried(s, 3)
+        self.assertLess(s.history[2]['start_ms']-s.history[1]['end_ms'], 1000*SEEN-100)
+
+    async def test_a_capture_that_comes_during_the_comparison_is_looked_at(self):
+        s = session()
+        first = frame(s)
+        at = monotonic()
+        loop = asyncio.get_running_loop()
+
+        def shows(before, after):
+            if after.n == 2:
+                loop.call_soon_threadsafe(frame, s, 3)
+                sleep(.05)
+            return after.n == 3
+        await asyncio.sleep(.01)
+        frame(s, 2)
+        s.unseen = first, shows, at
+        await s.taken_in()
+        self.assertLess(monotonic()-at, SEEN-.1)
+
+    async def test_only_the_window_that_gets_the_keys_shows_a_shortcut(self):
+        s = session()
+        s.page.input_window = lambda point=None: ((1, 2), (600, 300, 1000, 600))
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            for act in (dict(action='key', value='ctrl+a'), dict(action='text', value='84000')):
+                s.admit(r, act)
+            for n, picture in enumerate((jpg(100), jpg(660)), 2):  # elsewhere, in the window
+                await asyncio.sleep(.05)
+                self.assertEqual(s.finished, 1)
+                frame(s, n, picture=picture)
+        self.assertLess(s.history[1]['start_ms']-s.history[0]['end_ms'], 1000*SEEN-100)
 
     async def test_text_waits_until_a_shortcut_shows(self):
         s = session()
@@ -356,6 +460,30 @@ class Admitting(unittest.IsolatedAsyncioTestCase):
                 asked.pop(0)
         self.assertEqual([h['status'] for h in s.history], ['superseded', 'ACK', 'ACK', 'ACK'])
         self.assertEqual(s.history[-1]['action'], 'click')
+
+    async def test_moves_go_on_when_the_command_before_them_is_cancelled_later(self):
+        s = self.s = session()
+        asked = [reply(s, n, frame(s, n)) for n in (1, 2, 3)]
+        s.admit(asked[0], CLICK)
+        for r, x in zip(asked[1:], (210, 220)):
+            s.owner = None
+            self.assertTrue(s.admit(r, move(x))['needs_previous'])
+        s.history[0]['status'] = 'superseded'
+        async with working(s):
+            pass
+        self.assertEqual([h['status'] for h in s.history], ['superseded', 'ACK', 'ACK'])
+
+    async def test_a_move_does_not_replace_one_that_failed(self):
+        s = self.s = session()
+        s.page.broken.add('move')
+        one, two = reply(s, 1, frame(s, 1)), reply(s, 2, frame(s, 2))
+        s.admit(one, move(100))
+        s.history[0]['status'] = 'in flight'
+        s.admit(two, move(200))
+        s.history[0]['status'] = 'queued'
+        async with working(s):
+            pass
+        self.assertEqual([h['status'] for h in s.history], ['unconfirmed move failed', 'superseded'])
 
     async def test_only_moves_take_over(self):
         for first, second in ((move(100), CLICK), (DRAG, move(200))):

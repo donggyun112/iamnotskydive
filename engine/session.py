@@ -436,17 +436,17 @@ class Session:
 
     async def execute(self):
         while True:
-            row = await self.queue.get()
+            row, began = await self.queue.get(), self.ms()
+            previous = self.history[row['step']-2]['status'] if row['step'] > 1 else 'ACK'
+            if (previous != 'ACK' and row['follows'] and row['action'] != 'release'
+                    or previous not in ('ACK', 'superseded') and row['needs_previous']):  # a cancelled one did nothing
+                row['status'] = 'superseded'
+            # All waiting comes first. Meanwhile the user may call the command off, or another screen may come.
             if row['status'] != 'superseded':
                 await self.see_first(row)
-            previous = self.history[row['step']-2]['status'] if row['step'] > 1 else 'ACK'
-            if row['status'] != 'superseded' and (self.outlived(row) or await self.elsewhere(row)):
-                row['status'] = 'superseded'
-            if previous != 'ACK' and (row['needs_previous'] or row['follows'] and row['action'] != 'release'):
+            if row['status'] != 'superseded' and (self.outlived(row, began) or await self.elsewhere(row)):
                 row['status'] = 'superseded'
             if row['status'] != 'superseded':
-                if row['action'] in ('key', 'hold', 'text'):
-                    await self.taken_in()
                 row.update(status='in flight', start_ms=self.ms())
                 try:
                     await self.send(row)
@@ -462,15 +462,32 @@ class Session:
             self.queue.task_done()
 
     async def see_first(self, row):
-        """A click or drag right after a click or key of the same reply waits for a capture taken after that one, or it would
-        be sent before anybody could see a dialog that opened. Not the second half of a double click."""
-        if row['action'] not in ('click', 'drag') or not row['follows']:
-            return
-        before = next((r for r in reversed(self.history[:row['step']-1]) if r['action'] not in QUIET), {})
-        if (before.get('reply') == row['reply'] and before['action'] in ('click', 'key', 'text') and before['status'] == 'ACK'
-                and before['target'] != row['target']):
+        """What has to be on a capture before this command is sent.
+
+        A click or drag right after a click or key of the same reply waits for a capture taken after that one, or it would
+        be sent before anybody could see a dialog that opened. Not the second half of a double click.
+        A shortcut waits for a capture taken after what came before it, so that a late letter does not pass for its effect. So
+        does a click where the pointer takes a while to arrive anyway: a button may light up under it. In a browser that would
+        be one more request about a screen without the click, and there the page gets the click before the key in any case."""
+        if row['action'] in ('key', 'hold', 'text'):
+            await self.taken_in()
+        last = self.history[row['step']-2] if row['step'] > 1 else {}
+        ended = last.get('end_ms') if self.shortcut(row) else None
+        if row['action'] in ('click', 'drag') and hasattr(self.page, 'arrive'):
+            await self.page.arrive()
+            if row['action'] == 'click' and last.get('action') == 'move':
+                ended = last['end_ms']
+        if row['action'] in ('click', 'drag') and row['follows']:
+            before = next((r for r in reversed(self.history[:row['step']-1]) if r['action'] not in QUIET), {})
+            if (before.get('reply') == row['reply'] and before['action'] in ('click', 'key', 'text') and before['status'] == 'ACK'
+                    and before['target'] != row['target']):
+                ended = max(ended or 0, before['end_ms'])
+        if ended is not None:
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self.fresh(self.started+(before['end_ms']+1)/1000), SEEN)
+                await asyncio.wait_for(self.fresh(self.started+(ended+1)/1000), SEEN)
+
+    def shortcut(self, row):
+        return row['action'] == 'key' and ('+' in row['value'][:-1] or bool({'Meta', 'Control'} & set(self.held_keys)))
 
     async def taken_in(self):
         """A key right after a click waits until the place of the click looks different: a sudoku that had not selected the
@@ -481,16 +498,19 @@ class Session:
             before, shows, ended = unseen
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout_at(ended+SEEN):
-                    while not await asyncio.to_thread(shows, before, await self.fresh(ended)):
-                        await self.changed.wait()
+                    while True:
+                        frame, changed = await self.fresh(ended), self.changed  # the next one may come during the comparison
+                        if await asyncio.to_thread(shows, before, frame):
+                            break
+                        await changed.wait()
 
-    def outlived(self, row):
-        """Whether the screen became another one after the first command of the same reply, so that this one would hit
-        whatever is there now. Moves press nothing, and a release always runs."""
-        if row['action'] in ('move', 'sleep', 'wait', 'release') or not row['follows']:
+    def outlived(self, row, began):
+        """Whether the screen became another one after the first command of the same reply, or while a key waited, so that
+        this one would hit whatever is there now. Moves press nothing, and a release always runs."""
+        if row['action'] in ('move', 'sleep', 'wait', 'release') or not row['follows'] and row['action'] not in ('key', 'hold', 'text'):
             return False
         first = next((r for r in self.history if r['reply'] == row['reply'] and r['action'] != 'ink'), row)  # that covers a lot itself
-        if self.replaced <= first.get('start_ms', self.ms()):
+        if self.replaced <= first.get('start_ms', began):
             return False
         self.cut_off(row, 'a large part of the screen changed while the commands of this reply ran, so the rest of them were not carried out')
         return True
@@ -561,13 +581,10 @@ class Session:
             key = playwright_key(value)
             if any(k in self.held_keys for k in key.split('+')):
                 raise ValueError('release overlapping held key before press')
-            shortcut = self.frames and (len(key) > 1 and '+' in key or {'Meta', 'Control'} & set(self.held_keys))
-            if shortcut and row['step'] > 1:  # what the input before it changed must not pass for its effect
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(self.fresh(self.started+self.history[row['step']-2]['end_ms']/1000), SEEN)
-            before = self.frames[-1] if shortcut else None
+            before = self.frames[-1] if self.frames and self.shortcut(row) else None
+            window = self.page.input_window() if before and hasattr(self.page, 'input_window') else None  # not the clock above it
             await (keyboard.type if len(key) == 1 and not self.held_keys else keyboard.press)(key)  # type keeps capitals
-            self.unseen = before and (before, altered, time.monotonic())
+            self.unseen = before and (before, partial(altered, bounds=window and window[1]), time.monotonic())
         elif op == 'text':
             if await self.text_field_focused() is False:
                 row['text_field_focused'] = False  # told to the model, still typed

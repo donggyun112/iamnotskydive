@@ -82,9 +82,10 @@ def touched(before, after, spot):
     return one.shape != other.shape or bool((cv.absdiff(one, other).max(axis=2) > SHADE).mean() > TOUCHED)
 
 
-def altered(before, after):
-    """Whether anything on the screen looks different, if only in its shade, and is more than a blinking text cursor."""
-    one, other = decode(before.jpg), decode(after.jpg)
+def altered(before, after, bounds=None):
+    """Whether anything in these bounds looks different, if only in its shade, and is more than a blinking text cursor."""
+    left, top, right, bottom = bounds or (0, 0, None, None)
+    one, other = (decode(f.jpg)[top:bottom, left:right] for f in (before, after))
     return one.shape != other.shape or bool((cv.absdiff(one, other).max(axis=2) > SHADE).sum() > OTHER)
 
 

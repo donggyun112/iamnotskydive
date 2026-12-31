@@ -28,6 +28,30 @@ class Clicks(unittest.TestCase):
                 desktop.Desktop.count(mac, button)
                 self.assertEqual(mac.pressed[-1], count, (now, at, button))
 
+    def test_a_window_that_could_not_be_selected_is_not_pressed(self):
+        from engine import desktop
+        window, sent = (1, 2), []
+
+        def press(selected, woken):
+            sent.clear()
+            library = SimpleNamespace(cua_select=lambda *_: selected, cua_wake=lambda *_: woken, cua_clicks=lambda *_: None,
+                                      cua_pointer=lambda session, phase, *_: sent.append(phase) or 0)
+            mac = SimpleNamespace(cua=library, typing=(8, 9), held=None, inner={}, at=(50, 50), modifiers=0, pressed=(None, (0, 0), 0, 1),
+                                  target=lambda: (window, .5, .5), session=lambda window: 1, count=lambda button: None,
+                                  did=lambda code: None)
+            mac.select = lambda window: desktop.Desktop.select(mac, window)
+            try:
+                desktop.Desktop.point(mac, desktop.PRESS)
+            except desktop.Error:
+                pass
+            desktop.Desktop.point(mac, desktop.RELEASE)
+            return mac.typing, sent[:]
+        with (patch.object(desktop.Quartz, 'CGWindowListCopyWindowInfo', return_value=[dict(kCGWindowLayer=0, kCGWindowBounds=dict(X=0, Y=0))]),
+              patch.object(desktop, 'inside', side_effect=lambda window: window)):
+            self.assertEqual(press(True, True), (window, [desktop.PRESS, desktop.RELEASE]))
+            self.assertEqual(press(False, True), (None, []))  # nor do keys go to the window before
+            self.assertEqual(press(True, False), (None, []))
+
     def test_an_app_that_floats_above_the_menus_is_not_the_system(self):
         from engine import desktop
         layers = {-2147483603: True, 0: False, 3: False, 20: True, 24: True, 101: True, 104: False}  # desktop to Skydive's field

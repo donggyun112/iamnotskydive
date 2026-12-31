@@ -439,11 +439,14 @@ class Desktop:
     def select(self, window):
         """Otherwise the first press would only select the window. An ordinary window needs an empty click besides, which
         would close a list or a menu that floats."""
-        self.cua.cua_select(*window)
+        self.typing = None  # until it worked, so that no key goes to the window before
+        done = self.cua.cua_select(*window)
         for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionIncludingWindow, window[1]):
-            if w['kCGWindowLayer'] == 0 and self.inner[window] == window:
+            if done and w['kCGWindowLayer'] == 0 and self.inner[window] == window:
                 (x, y), box = self.at, w['kCGWindowBounds']
-                self.cua.cua_wake(*window, x, y, x-box['X'], y-box['Y'])
+                done = self.cua.cua_wake(*window, x, y, x-box['X'], y-box['Y'])
+        if not done:
+            raise Error('the window could not be selected, so it was not pressed')
 
     def point(self, phase, button=0):
         try:
@@ -456,6 +459,8 @@ class Desktop:
             return  # only the real pointer is noticed there
         if phase == MOVE and not self.held and is_browser(window[0]):
             phase = BROWSER_MOVE
+        if phase == RELEASE and not self.held:
+            return  # the press did not get there
         if phase == PRESS:
             self.acted = time.monotonic()
             self.inner[window] = inside(window)
@@ -601,9 +606,13 @@ class Desktop:
             await asyncio.to_thread(self.go, (x, y))
         self.arrow.show(x, y, self.held or self.borrowed)
 
+    async def arrive(self):
+        """Until the arrow is there, so that the user sees it happen in order."""
+        await asyncio.sleep(self.arrow.there-time.monotonic())
+
     async def down(self, key=None, button=None):
         if button:
-            await asyncio.sleep(self.arrow.there-time.monotonic())  # so that the user sees it happen in order
+            await self.arrive()
             async with self.turn:
                 await asyncio.to_thread(self.press_button, BUTTONS.index(button))
             self.arrow.press()
