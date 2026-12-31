@@ -1,6 +1,6 @@
 """Let the engine work on a goal on this Mac's whole main screen, with a pointer of its own.
 
-Everything visible on that screen is sent to the model and kept in runs/. Close what must stay private first.
+Everything visible on that screen is sent to the model and kept in runs/, or by the app next to its settings. Close what must stay private first.
 Without a goal, a field on the screen asks for one. Without options, what is chosen in its settings counts. Ctrl+C stops it."""
 import argparse
 import asyncio
@@ -15,6 +15,12 @@ from engine import agents, bar, claude, login, settings, terra
 from engine.desktop import Desktop
 
 ROOT = Path(__file__).resolve().parent
+APP = getattr(sys, 'frozen', False)  # made by app.spec
+RECORDS = (settings.FILE.parent if APP else ROOT)/'runs'
+if APP:  # what a terminal would have set
+    import certifi
+    os.environ['PATH'] += ''.join(f':{x}' for x in ('/opt/homebrew/bin', '/usr/local/bin', Path.home()/'.local/bin'))  # Claude Code and Codex
+    os.environ.setdefault('SSL_CERT_FILE', certifi.where())
 
 
 async def follow(parent, work):
@@ -40,7 +46,7 @@ async def listen(words):
 
 
 def folder():
-    out = ROOT/'runs'/f'mac-{time.strftime("%Y%m%d-%H%M%S")}'
+    out = RECORDS/f'mac-{time.strftime("%Y%m%d-%H%M%S")}'
     out.mkdir(parents=True, mode=0o700)
     print(out, flush=True)
     return out
@@ -126,9 +132,9 @@ def main():
             parser.error(f'{args.agent or ("the ChatGPT plan" if args.chatgpt else "the Claude API")} has no model {args.model}. It has: '+', '.join(names))
     if not args.goal and not args.listen:
         limit = ['--seconds', str(args.seconds)] if args.seconds else []
-        return bar.run([sys.executable, str(ROOT/'launch_mac.py'), '--listen', *limit, *(['--agent', args.agent] if args.agent else []),
+        return bar.run([sys.executable, *([] if APP else [str(ROOT/'launch_mac.py')]), '--listen', *limit, *(['--agent', args.agent] if args.agent else []),
                         *(['--model', args.model] if args.model else []), *(['--chatgpt'] if args.chatgpt else [])],
-                       ROOT/'runs', (lambda: '') if chosen else settings.missing, first=not chosen and not settings.FILE.is_file(), fixed=fixed)
+                       RECORDS, (lambda: '') if chosen else settings.missing, first=not chosen and not settings.FILE.is_file(), fixed=fixed)
     try:
         status = asyncio.run(play(args.goal, args.seconds, args.listen, **who))
     except (KeyboardInterrupt, asyncio.CancelledError):
