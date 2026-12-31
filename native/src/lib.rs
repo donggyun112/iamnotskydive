@@ -1,5 +1,5 @@
 //! Cua's macOS window input for ctypes. Positions are fractions of the window, title bar included. 0 means done.
-use platform_macos::input::{interactive::*, skylight};
+use platform_macos::input::{interactive::*, mouse::{click_pid, Aim, PidClick}, skylight};
 use std::ffi::{c_char, CStr};
 
 fn code<T>(result: Result<T, InteractiveInputError>) -> i32 {
@@ -117,6 +117,15 @@ pub unsafe extern "C" fn cua_text(session: *const InteractiveInputSession, text:
 #[no_mangle]
 pub extern "C" fn cua_select(pid: i32, window_id: u32) -> bool {
     skylight::post_window_key_records(pid, None, window_id)
+}
+
+/// A window that was not the selected one takes the first click for its focus only and drops it, even after `cua_select`.
+/// This sends it a click far outside, where nothing is, so that the next one counts. x and y are the pointer's place on
+/// the screen, the others that in the window.
+#[no_mangle]
+pub extern "C" fn cua_wake(pid: i32, window_id: u32, x: f64, y: f64, inside_x: f64, inside_y: f64) -> bool {
+    let aim = Aim { screen: (x, y), window: Some((window_id, (inside_x, inside_y))) };
+    click_pid(pid, aim, PointerButton::Left, 1, PidClick::Background, &|| false).is_ok()
 }
 
 /// Brings exactly this window to the front with the keyboard, as a person's click would.

@@ -61,7 +61,7 @@ def bridge():
             ('cua_open', [whole, bits], pointer), ('cua_close', [pointer], None),
             ('cua_select', [whole, bits], ctypes.c_bool), ('cua_rest', [whole, bits], ctypes.c_bool),
             ('cua_front', [whole, bits], ctypes.c_bool), ('cua_front_app', [], whole), ('cua_keyboard', [whole, bits], ctypes.c_bool),
-            ('cua_raise', [whole, bits], ctypes.c_bool),
+            ('cua_raise', [whole, bits], ctypes.c_bool), ('cua_wake', [whole, bits, real, real, real, real], ctypes.c_bool),
             ('cua_pointer', [pointer, whole, whole, bits, real, real], whole), ('cua_scroll', [pointer, real, real, real, real], whole),
             ('cua_clicks', [whole], None), ('cua_key', [pointer, text, ctypes.c_bool, bits], whole), ('cua_text', [pointer, text], whole)):
         function = getattr(library, name)
@@ -436,6 +436,15 @@ class Desktop:
                  and max(abs(self.at[0]-x), abs(self.at[1]-y)) <= SAME_PLACE)
         self.pressed = button, self.at, now, clicks+1 if again else 1
 
+    def select(self, window):
+        """Otherwise the first press would only select the window. An ordinary window needs an empty click besides, which
+        would close a list or a menu that floats."""
+        self.cua.cua_select(*window)
+        for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionIncludingWindow, window[1]):
+            if w['kCGWindowLayer'] == 0 and self.inner[window] == window:
+                (x, y), box = self.at, w['kCGWindowBounds']
+                self.cua.cua_wake(*window, x, y, x-box['X'], y-box['Y'])
+
     def point(self, phase, button=0):
         try:
             window, x, y = self.target()
@@ -449,10 +458,10 @@ class Desktop:
             phase = BROWSER_MOVE
         if phase == PRESS:
             self.acted = time.monotonic()
-            if window != self.typing:
-                self.cua.cua_select(*window)  # otherwise the first press would only select the window
-            self.typing = self.held = window
             self.inner[window] = inside(window)
+            if window != self.typing:
+                self.select(window)
+            self.typing = self.held = window
             self.count(button)
             self.cua.cua_clicks(self.pressed[-1])
         self.did(self.cua.cua_pointer(self.session(window), phase, button, self.modifiers, x, y))
