@@ -17,10 +17,10 @@ class Commands(unittest.TestCase):
         self.assertEqual(lines.line, 'click')
 
     def test_every_command(self):
-        text = 'move5,6\ndrag\ndrag right\nrelease\nhold shift\nkey ENTER\ntext a b\nscroll -900\nsleep\nsleep12.5\nwait 2500\ninspect\n'
+        text = 'move5,6\ndrag\ndrag right\nrelease\nhold shift\nkey ENTER\ntext a b\nscroll -900\nscroll0,300\nscroll 5, -900\nsleep\nsleep12.5\nwait 2500\ninspect\n'
         self.assertEqual([(a['action'], a.get('value', a.get('button'))) for a in read(text)[0]], [
             ('move', None), ('drag', 'left'), ('drag', 'right'), ('release', None), ('hold', 'Shift'), ('key', 'Enter'),
-            ('text', 'a b'), ('scroll', -800), ('sleep', 32), ('sleep', 12.5), ('wait', 2500), ('inspect', None)])
+            ('text', 'a b'), ('scroll', (-800, 0)), ('scroll', (0, 300)), ('scroll', (5, -800)), ('sleep', 32), ('sleep', 12.5), ('wait', 2500), ('inspect', None)])
 
     def test_the_screen_is_described_after_the_commands(self):
         acts, lines = read('move1,2\nclick\nplan search first\nscreen A list, Play at (1,2)\n')
@@ -55,7 +55,7 @@ class Commands(unittest.TestCase):
 
     def test_anything_else_is_an_error(self):
         for line in ('move12', 'move-1,2', 'click 1,2', 'drag 1,2 3,4', 'drag up', 'path linear 1,2 3,4', 'inspect 3,4', 'hold xy', 'press', 'press Enter',
-                     'key F5', 'key c', 'scroll up', 'sleep99999', 'wait soon', 'Clicking now', '{"action":"click"}', 'done',
+                     'key F5', 'key c', 'scroll up', 'scroll 1,', 'scroll 1,2,3', 'sleep99999', 'wait soon', 'Clicking now', '{"action":"click"}', 'done',
                      'memo write ../x y', 'memo read a b', 'history item x', 'release all', 'text'):
             with self.subTest(line), self.assertRaises(ValueError):
                 read(line+'\n')

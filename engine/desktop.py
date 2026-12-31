@@ -62,7 +62,7 @@ def bridge():
             ('cua_select', [whole, bits], ctypes.c_bool), ('cua_rest', [whole, bits], ctypes.c_bool),
             ('cua_front', [whole, bits], ctypes.c_bool), ('cua_front_app', [], whole), ('cua_keyboard', [whole, bits], ctypes.c_bool),
             ('cua_raise', [whole, bits], ctypes.c_bool),
-            ('cua_pointer', [pointer, whole, whole, bits, real, real], whole), ('cua_scroll', [pointer, real, real, real], whole),
+            ('cua_pointer', [pointer, whole, whole, bits, real, real], whole), ('cua_scroll', [pointer, real, real, real, real], whole),
             ('cua_clicks', [whole], None), ('cua_key', [pointer, text, ctypes.c_bool, bits], whole), ('cua_text', [pointer, text], whole)):
         function = getattr(library, name)
         function.argtypes, function.restype = arguments, result
@@ -659,4 +659,4 @@ class Desktop:
     async def wheel(self, dx, dy):
         window, x, y = self.target()
         self.inner[window] = inside(window)
-        self.did(self.cua.cua_scroll(self.session(window), x, y, dy))
+        self.did(self.cua.cua_scroll(self.session(window), x, y, dy, dx))

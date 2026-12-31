@@ -550,7 +550,7 @@ class Session:
             # Real key presses, for pages that listen for keys. With a key held they would be shortcuts.
             await (keyboard.insert_text if self.held_keys else keyboard.type)(value)
         elif op == 'scroll':
-            await mouse.wheel(0, value)
+            await mouse.wheel(value[1], value[0])
         elif op == 'sleep':
             await self.pause(value/1000)
         elif op == 'wait':

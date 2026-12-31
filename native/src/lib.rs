@@ -76,11 +76,11 @@ pub extern "C" fn cua_clicks(count: i32) {
     CLICKS.store(count.into(), std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Positive scrolls down, in pixels.
+/// Positive scrolls down and right, in pixels.
 #[no_mangle]
-pub extern "C" fn cua_scroll(session: *const InteractiveInputSession, x: f64, y: f64, down: f64) -> i32 {
+pub extern "C" fn cua_scroll(session: *const InteractiveInputSession, x: f64, y: f64, down: f64, right: f64) -> i32 {
     dispatch(session, InteractiveInputEvent::Scroll {
-        x_normalized: x, y_normalized: y, delta_x: 0.0, delta_y: -down,
+        x_normalized: x, y_normalized: y, delta_x: -right, delta_y: -down,
         phase: GesturePhase::None, momentum_phase: GesturePhase::None, precise: true,
     })
 }

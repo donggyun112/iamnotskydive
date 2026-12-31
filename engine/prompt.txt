@@ -85,7 +85,7 @@ drag or drag left presses and holds the left button at the cursor. Supported for
 For each separate drag, move to the start, send drag once, move to the end, then send release.
 Repeating drag does not lift the button. A click cannot end a drag.
 release clears every held key and button. Holds persist across replies, screens, moves and sleep.
-scroll DY uses a signed integer from -800 to 800. Positive scrolls down.
+scrollDY or scrollDY,DX scrolls what is under the cursor. Each is a signed integer from -800 to 800. Positive DY scrolls down, positive DX scrolls right: scroll0,300 goes right.
 Keyboard commands (replace NAME with exactly one listed value):
 key NAME presses and releases one of: Enter, Tab, Escape, ArrowLeft, ArrowRight, ArrowUp, ArrowDown, Space, Backspace, Delete, Home, End, PageUp, PageDown, ctrl+z, ctrl+a, ctrl+y, ctrl+shift+z, ctrl+shift+a.
 hold NAME keeps one of these down until release: Shift, Control, Alt, Meta, Enter, Tab, Escape, ArrowLeft, ArrowRight, ArrowUp, ArrowDown, Space, Backspace, Delete, Home, End, PageUp, PageDown.

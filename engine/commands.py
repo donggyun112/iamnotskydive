@@ -119,8 +119,8 @@ def command(line, size):
         return dict(action='key', value=one_of(KEYS, value, 'unsupported key'))
     if op == 'text' and value:
         return dict(action='text', value=value[:500])
-    if op == 'scroll' and re.fullmatch(r'-?[0-9]{1,9}', value):
-        return dict(action='scroll', value=max(-800, min(800, int(value))))
+    if match := re.fullmatch(r'scroll *(-?[0-9]{1,9})(?:, *(-?[0-9]{1,9}))?', line):
+        return dict(action='scroll', value=tuple(max(-800, min(800, int(v or 0))) for v in match.groups()))  # down, right
     if line.startswith('sleep'):
         delay = line[5:] or '32'
         if not re.fullmatch(r'[0-9]{1,5}(?:\.[0-9]+)?', delay) or float(delay) > 10000:
