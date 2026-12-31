@@ -1,6 +1,7 @@
 # Makes "build/I Am Not Skydive.app" for this kind of Mac, with Python and all it needs inside. After native/build.sh:
 #   pip install pyinstaller && pyinstaller --noconfirm --distpath build app.spec
-# It is signed for this Mac only. macOS takes each new build for another app, so its permissions must be given again.
+# It is signed for this Mac only. Without the certificate of native/certificate.sh, macOS takes each new build for another
+# app, and its permissions must be given again.
 import ctypes
 import subprocess
 import tomllib
@@ -12,6 +13,7 @@ from AppKit import NSBitmapImageRep
 NAME = 'I Am Not Skydive'
 ROOT = Path(SPECPATH)
 NATIVE = 'native/target/release'
+CERTIFICATE = 'I Am Not Skydive (this Mac)'  # native/certificate.sh makes it
 
 
 def icon():
@@ -78,6 +80,7 @@ BUNDLE(
 app = Path(DISTPATH)/f'{NAME}.app'
 bridge = app/'Contents/Frameworks'/NATIVE/'libcuabridge.dylib'
 subprocess.run(['install_name_tool', '-add_rpath', '/usr/lib/swift', bridge], check=True)
-for part in (bridge, app):
-    subprocess.run(['codesign', '--force', '--sign', '-', part], check=True)
+known = subprocess.run(['security', 'find-identity', '-p', 'codesigning'], check=True, capture_output=True, text=True).stdout
+for part, by in ((bridge, '-'), (app, CERTIFICATE if f'"{CERTIFICATE}"' in known else '-')):
+    subprocess.run(['codesign', '--force', '--sign', by, part], check=True)
 ctypes.CDLL(str(bridge))  # no app without it
