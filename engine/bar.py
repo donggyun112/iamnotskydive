@@ -365,7 +365,8 @@ class Bar(NSObject):
             self.begin('--', words)
         self.field.setStringValue_('')
         self.show_(HINT)
-        self.give_back()
+        self.panel.makeKeyWindow()  # the field keeps the keyboard, for what the user says next
+        self.panel.makeFirstResponder_(self.field)
 
     def menuNeedsUpdate_(self, choices):
         """What can do the work. A press changes to it."""
