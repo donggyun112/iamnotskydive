@@ -333,7 +333,7 @@ class Session:
             # A lone move that has not started gives way to its replacement.
             if previous['action'] == 'move' and previous['status'] == 'queued' and previous['step'] == self.finished+1 and not previous['needs_previous']:
                 previous['status'] = 'superseded'
-            elif previous['status'] != 'ACK':
+            elif previous['status'] not in ('ACK', 'superseded'):  # a cancelled one did nothing, and would cancel all that follow
                 row['needs_previous'] = True
         self.owner = reply.n
         return row

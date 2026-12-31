@@ -340,6 +340,23 @@ class Admitting(unittest.IsolatedAsyncioTestCase):
         s.history[0]['status'] = 'in flight'
         self.assertTrue(s.admit(two, move(200))['needs_previous'])
 
+    async def test_a_cancelled_command_does_not_cancel_the_moves_after_it(self):
+        s = self.s = session()
+        asked = [reply(s, n, frame(s, n)) for n in (1, 2, 3)]  # three requests are always under way
+        async with working(s):
+            s.admit(asked.pop(0), CLICK)
+            s.history[0]['status'] = 'superseded'  # its place had changed
+            for n in range(4, 8):
+                await s.queue.join()
+                s.owner = None
+                asked.append(reply(s, n, frame(s, n)))
+                for act in (move(300), CLICK):
+                    with contextlib.suppress(Refused):
+                        s.admit(asked[0], act)
+                asked.pop(0)
+        self.assertEqual([h['status'] for h in s.history], ['superseded', 'ACK', 'ACK', 'ACK'])
+        self.assertEqual(s.history[-1]['action'], 'click')
+
     async def test_only_moves_take_over(self):
         for first, second in ((move(100), CLICK), (DRAG, move(200))):
             s = self.s = session()
