@@ -682,4 +682,5 @@ class Desktop:
     async def wheel(self, dx, dy):
         window, x, y = self.target()
         self.inner[window] = inside(window)
+        self.point(MOVE)  # a window can forget where the pointer is when another app comes forward, and then does not scroll
         self.did(self.cua.cua_scroll(self.session(window), x, y, dy, dx))

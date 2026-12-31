@@ -1,3 +1,4 @@
+import asyncio
 import sys
 import unittest
 from types import SimpleNamespace
@@ -75,6 +76,16 @@ class Clicks(unittest.TestCase):
             for _ in range(2):
                 desktop.Desktop.point(mac, desktop.PRESS)
         self.assertEqual(chosen, [window])  # once, not with every press
+
+    def test_a_scroll_tells_the_window_first_where_the_pointer_is(self):
+        from engine import desktop
+        window, sent = (1, 2), []
+        mac = SimpleNamespace(cua=SimpleNamespace(cua_scroll=lambda *given: sent.append(('scroll', *given[1:])) or 0), inner={},
+                              target=lambda: (window, .5, .4), session=lambda window: 1, did=lambda code: None,
+                              point=lambda phase: sent.append(phase))
+        with patch.object(desktop, 'inside', side_effect=lambda window: window):
+            asyncio.run(desktop.Desktop.wheel(mac, 0, 300))
+        self.assertEqual(sent, [desktop.MOVE, ('scroll', .5, .4, 300, 0)])
 
     def test_an_app_that_floats_above_the_menus_is_not_the_system(self):
         from engine import desktop
