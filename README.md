@@ -72,6 +72,8 @@ Without a goal, `launch_mac.py` shows a small field on the screen. Type what to 
 
 Add `--agent claude` or `--agent codex` to let Claude Code or Codex do the work on its own login, without an OpenAI API key. `--model` picks its model, for example `--model claude-sonnet-5-6`. It then goes step by step: its commands run, and it gets the result with the new screen. That is too slow for games.
 
+On the Mac, `launch_mac.py --chatgpt` uses your ChatGPT plan instead of an API key. The browser asks you to sign in the first time. `python -m engine.login out` signs you out. The sign-in is kept in `~/Library/Application Support/I Am Not Skydive/`.
+
 Voice needs macOS 26. Your Mac turns the speech into text itself, and only the text is sent to the model. The agent hears everyone near the microphone, and videos too.
 
 Allow Screen Recording, Accessibility and, for voice, the microphone for your terminal when macOS asks. Everything visible on the screen is sent to the model and saved in `runs/`. The agent can click and type in any app it sees, including a terminal. It borrows your own pointer for the Dock, the menu bar, the desktop and drags inside browsers.

@@ -1,7 +1,7 @@
 """Terra over connections that stay open.
 
 Each lane is a connection of its own: overlapping replies on one connection arrived in bursts.
-Without a login the lanes are OpenAI Responses WebSockets with an API key. TERRA_CODEX=/path/to/codex-direct
+The lanes are OpenAI Responses WebSockets with an API key, or with the user's ChatGPT plan (login.py). TERRA_CODEX=/path/to/codex-direct
 sends through that project's session.ts instead, on its ChatGPT login.
 ponytail: no reconnect. A dropped lane ends the task (the service closes a connection after 60 minutes)."""
 import asyncio
@@ -11,6 +11,7 @@ from pathlib import Path
 
 from websockets.asyncio.client import connect
 
+from . import login
 from .pace import LANES
 
 URL = 'wss://api.openai.com/v1/responses'
@@ -46,6 +47,11 @@ def codex_payload(body):
     system, *messages = body['input']
     return dict(model=body['model'], reasoning=body['reasoning'], service_tier='priority',
                 instructions=system['content'], input=messages)
+
+
+def plan_payload(body):
+    """The same request in the form the API accepts with a ChatGPT plan."""
+    return dict(codex_payload(body), type=body['type'], store=False)
 
 
 class CodexLane:
@@ -86,8 +92,8 @@ async def codex_lanes(project):
     return lanes
 
 
-async def api_lanes():
-    headers = {'Authorization': 'Bearer '+api_key()}
+async def api_lanes(plan=False):
+    headers = {'Authorization': 'Bearer '+(await asyncio.to_thread(login.token) if plan else api_key())}
     found = await asyncio.gather(*(connect(URL, additional_headers=headers, compression=None, open_timeout=12, close_timeout=.3,
                                            max_size=16_000_000) for _ in range(LANES+1)), return_exceptions=True)
     failed = [x for x in found if isinstance(x, BaseException)]
@@ -102,11 +108,14 @@ async def api_lanes():
 class Terra:
     plans = True  # the first request of a task reasons
 
+    def __init__(self, plan=False):
+        self.plan = plan  # the user's ChatGPT plan pays
+
     async def open(self, log):
         self.log = log
-        project = os.getenv('TERRA_CODEX')
-        self.lanes = await (codex_lanes(project) if project else api_lanes())
-        self.codex = bool(project)
+        project = None if self.plan else os.getenv('TERRA_CODEX')
+        self.lanes = await (codex_lanes(project) if project else api_lanes(self.plan))
+        self.form = plan_payload if self.plan else codex_payload if project else dict
         self.replies = {}  # lane: number and events of the reply under way
         self.idle = list(reversed(range(LANES)))  # the last one is used next: the lane that finished most recently
         self.freed = asyncio.Event()
@@ -148,7 +157,7 @@ class Terra:
         self.replies[i] = number, events
         think = think or self.plans and number == 1
         body = payload(messages, think)
-        data = json.dumps(codex_payload(body) if self.codex else body, ensure_ascii=False, separators=(',', ':'))
+        data = json.dumps(self.form(body), ensure_ascii=False, separators=(',', ':'))
         await self.lanes[i].send(data)
         self.log('sent', reply=number, lane=i, messages=len(messages), bytes=len(data.encode()))
         while True:

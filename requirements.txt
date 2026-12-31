@@ -3,5 +3,6 @@ playwright
 opencv-python-headless
 Pillow
 websockets>=13,<17
+PyJWT[crypto]>=2.10,<3
 pyobjc-framework-Quartz; sys_platform == 'darwin'
 pyobjc-framework-ScreenCaptureKit; sys_platform == 'darwin'

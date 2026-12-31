@@ -176,6 +176,8 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(later['store'])
         login = terra.codex_payload(later)
         self.assertEqual((login['instructions'], login['input'], 'temperature' in login), (SYSTEM['content'], [], False))
+        plan = terra.plan_payload(later)
+        self.assertEqual((plan['type'], plan['store'], plan['instructions'], 'temperature' in plan), ('response.create', False, SYSTEM['content'], False))
 
     def test_an_openrouter_key_is_never_sent_to_openai(self):
         with mock.patch.dict('os.environ', dict(OPENAI_API_KEY='sk-or-x'), clear=True), self.assertRaises(RuntimeError):
@@ -199,7 +201,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
                     yield json.dumps(event)
         lanes = [Lane() for _ in range(terra.LANES)]
 
-        async def opened():
+        async def opened(plan):
             return lanes
         t = terra.Terra()
         with mock.patch.object(terra, 'api_lanes', opened), mock.patch.dict('os.environ', clear=True):
