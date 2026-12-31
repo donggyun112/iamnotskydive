@@ -26,7 +26,7 @@ import objc
 import CoreMedia
 import Quartz
 import ScreenCaptureKit as Kit
-from AppKit import NSApplication, NSColor, NSEvent, NSObject, NSRunningApplication, NSScreenSaverWindowLevel, NSWindow, NSWorkspace
+from AppKit import NSApplication, NSColor, NSEvent, NSFloatingWindowLevel, NSObject, NSRunningApplication, NSScreenSaverWindowLevel, NSWindow, NSWorkspace
 from Quartz import CATransaction
 from playwright.async_api import Error
 
@@ -210,7 +210,8 @@ def visible(wanted):
 
 
 def window_of(process):
-    return visible(lambda w: w['kCGWindowOwnerPID'] == process and w['kCGWindowLayer'] == 0)
+    layer = NSFloatingWindowLevel if process in OURS else 0  # the field in bar.py
+    return visible(lambda w: w['kCGWindowOwnerPID'] == process and w['kCGWindowLayer'] == layer)
 
 
 def front_window():
@@ -500,7 +501,7 @@ class Desktop:
                 last, self.switched, self.unheard = front, True, True
             if not front or self.borrowed or self.soon is not None:
                 continue
-            if user > now-1 or now > self.acted+START_S:
+            if user > now-1 or now > self.acted+START_S or front in OURS:
                 self.home, fresh = front, None
             elif front != self.home:
                 fresh = front

@@ -100,6 +100,22 @@ class Clicks(unittest.TestCase):
                 asyncio.run(desktop.Desktop.type(mac, 'd'))
             self.assertEqual(sent, ['b', 'c'])
 
+    def test_the_field_gets_the_keyboard_back_from_an_app_that_opens(self):
+        from engine import desktop
+        field = desktop.OURS[1]
+        windows = [dict(kCGWindowOwnerPID=field, kCGWindowNumber=5, kCGWindowLayer=101), dict(kCGWindowOwnerPID=field, kCGWindowNumber=6, kCGWindowLayer=3),
+                   dict(kCGWindowOwnerPID=9, kCGWindowNumber=7, kCGWindowLayer=0)]
+        fronts, back, ends = iter((8, field, 9, 9)), [], iter((False, False, True))
+        mac = SimpleNamespace(cua=SimpleNamespace(cua_front_app=lambda: next(fronts)), switched=False, unheard=False, posted=0, acted=10**9,
+                              borrowed=None, soon=None, hand_back=back.append, closed=SimpleNamespace(wait=lambda _: next(ends)))
+        with patch.object(desktop, 'Quartz') as quartz:
+            quartz.CGEventSourceSecondsSinceLastEventType.return_value = 10**9
+            quartz.CGEventSourceFlagsState.return_value = 0
+            quartz.kCGEventFlagMaskCommand = 1
+            quartz.CGWindowListCopyWindowInfo.return_value = windows
+            desktop.Desktop.keep(mac)
+        self.assertEqual((mac.home, back), (field, [(field, 6)]))
+
     def test_a_scroll_tells_the_window_first_where_the_pointer_is(self):
         from engine import desktop
         sent, under = [], iter((((1, 2), .5, .4), ((3, 4), .1, .1)))  # another window comes under the pointer meanwhile
