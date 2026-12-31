@@ -63,7 +63,7 @@ def icon():
 found = Analysis(
     ['launch_mac.py'], pathex=[str(ROOT)],
     binaries=[(f'{NATIVE}/libcuabridge.dylib', NATIVE)]+[(f'{NATIVE}/listen', NATIVE)]*(ROOT/NATIVE/'listen').is_file(),
-    datas=[('engine/*.txt', 'engine')])
+    datas=[(f'engine/*.{kind}', 'engine') for kind in ('txt', 'html')])
 for kind in ('binaries', 'datas'):  # the browser driver of Playwright is large and only its errors are used here
     setattr(found, kind, [x for x in getattr(found, kind) if 'playwright/driver' not in x[0]])
 program = EXE(PYZ(found.pure), found.scripts, exclude_binaries=True, name=NAME, console=False)
