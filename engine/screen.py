@@ -83,9 +83,12 @@ def touched(before, after, spot):
 
 
 def altered(before, after, bounds=None):
-    """Whether anything in these bounds looks different, if only in its shade, and is more than a blinking text cursor."""
+    """Whether anything in these bounds looks different, if only in its shade, and is more than a blinking text cursor.
+    Nothing does in a window that is on another monitor."""
     left, top, right, bottom = bounds or (0, 0, None, None)
     one, other = (decode(f.jpg)[top:bottom, left:right] for f in (before, after))
+    if not one.size or not other.size:
+        return False
     return one.shape != other.shape or bool((cv.absdiff(one, other).max(axis=2) > SHADE).sum() > OTHER)
 
 

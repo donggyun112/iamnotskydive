@@ -97,19 +97,62 @@ class Carrying(unittest.IsolatedAsyncioTestCase):
         done, s = await waiting(CLICK, text, another)
         self.assertEqual([x['stale'] for x in s.refused], [True])  # and the model is told
 
-    async def test_a_key_of_a_new_reply_ends_too_when_another_screen_comes_while_it_waits(self):
+    async def test_the_first_command_of_a_reply_ends_too_when_another_screen_comes_while_it_waits(self):
+        for before, act in ((CLICK, dict(action='key', value='Enter')), (move(300), CLICK), (move(300), DRAG)):
+            s = session()
+            s.page.arrive = arrive
+            frame(s)
+            r = reply(s)
+            async with working(s):
+                s.admit(r, before)
+                await carried(s, 1)
+                s.owner = None
+                await asyncio.sleep(.002)
+                s.admit(reply(s, 2), act)
+                await asyncio.sleep(.01)
+                s.replaced = s.ms()
+                frame(s, 2, picture=jpg(660))
+            self.assertEqual([h['status'] for h in s.history], ['ACK', 'superseded'], act)
+
+    async def test_a_click_behind_one_that_opened_another_screen_is_not_sent(self):
         s = session()
+        s.page.slow = .03
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            s.admit(r, CLICK)
+            s.owner = None
+            s.admit(reply(s, 2), dict(action='scroll', value=(0, 100)))
+            await asyncio.sleep(.02)
+            s.replaced = s.ms()
+        self.assertEqual([h['status'] for h in s.history], ['ACK', 'superseded'])
+
+    async def test_a_window_on_another_monitor_does_not_stop_the_work(self):
+        for bounds in ((1400, 300, 1900, 600), (0, 0, 0, 600)):  # right of the screen, left of it
+            s = session()
+            s.page.input_window = lambda point=None: ((1, 2), bounds)
+            frame(s)
+            r = reply(s)
+            async with working(s):
+                for act in (dict(action='key', value='ctrl+a'), dict(action='text', value='84000')):
+                    s.admit(r, act)
+                await asyncio.sleep(.05)
+                frame(s, 2, picture=jpg(100))
+            self.assertEqual([h['status'] for h in s.history], ['ACK', 'ACK'])
+
+    async def test_an_error_while_a_command_waits_does_not_stop_the_work(self):
+        async def broken():
+            raise RuntimeError('no arrow')
+        s = session()
+        s.page.arrive = broken
         frame(s)
         r = reply(s)
         async with working(s):
             s.admit(r, CLICK)
             await carried(s, 1)
             s.owner = None
-            s.admit(reply(s, 2), dict(action='key', value='Enter'))
-            await asyncio.sleep(.05)
-            s.replaced = s.ms()
-            frame(s, 2, picture=jpg(660))
-        self.assertEqual([h['status'] for h in s.history], ['ACK', 'superseded'])
+            s.admit(reply(s, 2), dict(action='key', value='5'))
+        self.assertEqual([h['status'] for h in s.history], ['unconfirmed no arrow', 'ACK'])
 
     async def test_a_button_that_lights_up_under_the_pointer_is_not_the_effect_of_the_click(self):
         s = session()

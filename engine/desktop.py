@@ -387,7 +387,7 @@ class Desktop:
                     and (w['kCGWindowOwnerPID'], w['kCGWindowNumber']) == self.typing):
                 b = w['kCGWindowBounds']
                 x, y = b['X'], b['Y']
-                return self.typing, (max(0, int(x)), max(0, int(y)), int(x+b['Width']), int(y+b['Height']))
+                return self.typing, tuple(max(0, int(v)) for v in (x, y, x+b['Width'], y+b['Height']))  # it may be on another monitor
 
     def target(self, below=0, at=None):
         """The window that gets the input, and where in it, as fractions."""

@@ -412,7 +412,7 @@ class Session:
 
     def enqueue(self, reply, act, target):
         row = dict(step=len(self.history)+1, action=act['action'], value=act.get('value', act.get('button')), target=target,
-                   status='queued', reply=reply.n, frame=reply.frame.n,
+                   status='queued', reply=reply.n, frame=reply.frame.n, admitted_ms=self.ms(),
                    follows=reply.count > 1,   # depends on the command before it in the same reply
                    needs_previous=False)      # replaces a move that has to have worked
         if row['action'] in ('click', 'drag'):
@@ -436,24 +436,25 @@ class Session:
 
     async def execute(self):
         while True:
-            row, began = await self.queue.get(), self.ms()
+            row = await self.queue.get()
             previous = self.history[row['step']-2]['status'] if row['step'] > 1 else 'ACK'
             if (previous != 'ACK' and row['follows'] and row['action'] != 'release'
                     or previous not in ('ACK', 'superseded') and row['needs_previous']):  # a cancelled one did nothing
                 row['status'] = 'superseded'
-            # All waiting comes first. Meanwhile the user may call the command off, or another screen may come.
-            if row['status'] != 'superseded':
-                await self.see_first(row)
-            if row['status'] != 'superseded' and (self.outlived(row, began) or await self.elsewhere(row)):
-                row['status'] = 'superseded'
-            if row['status'] != 'superseded':
-                row.update(status='in flight', start_ms=self.ms())
-                try:
+            try:
+                # All waiting comes first. Meanwhile the user may call the command off, or another screen may come.
+                if row['status'] != 'superseded':
+                    await self.see_first(row)
+                if row['status'] != 'superseded' and (self.outlived(row) or await self.elsewhere(row)):
+                    row['status'] = 'superseded'
+                if row['status'] != 'superseded':
+                    row.update(status='in flight', start_ms=self.ms())
                     await self.send(row)
                     row['status'] = 'ACK'
-                except Exception as error:
-                    row['status'] = 'unconfirmed '+(str(error).splitlines() or [''])[0][:90]
+            except Exception as error:
+                row['status'] = 'unconfirmed '+(str(error).splitlines() or [''])[0][:90]
             row.pop('seen', None)
+            row.pop('admitted_ms')
             row['end_ms'] = self.ms()
             self.finished = row['step']
             self.ended.set()
@@ -504,13 +505,13 @@ class Session:
                             break
                         await changed.wait()
 
-    def outlived(self, row, began):
-        """Whether the screen became another one after the first command of the same reply, or while a key waited, so that
-        this one would hit whatever is there now. Moves press nothing, and a release always runs."""
-        if row['action'] in ('move', 'sleep', 'wait', 'release') or not row['follows'] and row['action'] not in ('key', 'hold', 'text'):
+    def outlived(self, row):
+        """Whether the screen became another one after the first command of the same reply, or while this one waited, so that
+        it would hit whatever is there now. Moves press nothing, and a release always runs."""
+        if row['action'] in ('move', 'sleep', 'wait', 'release'):
             return False
         first = next((r for r in self.history if r['reply'] == row['reply'] and r['action'] != 'ink'), row)  # that covers a lot itself
-        if self.replaced <= first.get('start_ms', began):
+        if self.replaced <= first.get('start_ms', row['admitted_ms']):
             return False
         self.cut_off(row, 'a large part of the screen changed while the commands of this reply ran, so the rest of them were not carried out')
         return True

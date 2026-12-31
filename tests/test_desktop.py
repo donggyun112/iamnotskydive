@@ -14,6 +14,8 @@ class Clicks(unittest.TestCase):
         with patch.object(desktop.Quartz, 'CGWindowListCopyWindowInfo', return_value=[window]):
             self.assertEqual(desktop.Desktop.input_window(mac, (50, 50)), ((1, 2), (10, 20, 310, 220)))
             self.assertIsNone(desktop.Desktop.input_window(mac, (60, 60)))  # covered by another window
+            window['kCGWindowBounds'] = dict(X=-900, Y=20, Width=300, Height=200)  # a monitor to the left
+            self.assertEqual(desktop.Desktop.input_window(mac), ((1, 2), (0, 20, 0, 220)))
             window['kCGWindowIsOnscreen'] = False
             self.assertIsNone(desktop.Desktop.input_window(mac))
 
