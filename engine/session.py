@@ -9,6 +9,7 @@ import math
 import re
 import time
 from collections import deque
+from functools import partial
 from pathlib import Path
 from statistics import median
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ from types import SimpleNamespace
 from playwright.async_api import Error as PlaywrightError
 
 from .commands import MODIFIERS, playwright_key
-from .screen import LINE, OTHER, Changes, Frame, decode, difference, jumped, touched
+from .screen import LINE, OTHER, Changes, Frame, altered, decode, difference, jumped, touched
 
 STEP = 64        # pixels between two pointer positions while a button is down
 STEP_S = .004    # seconds between them
@@ -93,7 +94,7 @@ class Session:
         self.held_buttons = set()
         self.held_keys = []
         self.repeating = None  # the task that repeats the key held last
-        self.clicked = None    # the last click, until a key follows: the capture before it, its place and when it ended
+        self.unseen = None     # the last click or shortcut, until a key follows: the capture before it, what shows its effect and when it ended
         self.card = None       # the color behind the text written over the screen
         self.history = []         # every admitted command, see enqueue
         self.finished = 0         # how many of them have ended
@@ -473,13 +474,14 @@ class Session:
 
     async def taken_in(self):
         """A key right after a click waits until the place of the click looks different: a sudoku that had not selected the
-        cell yet put the digit into the one selected before. Not every click shows there, so not for long."""
-        clicked, self.clicked = self.clicked, None
-        if clicked:
-            before, spot, ended = clicked
+        cell yet put the digit into the one selected before. After a shortcut it waits until anything does: a letter that
+        came before everything was selected was replaced by the next one. Not all of them show, so not for long."""
+        unseen, self.unseen = self.unseen, None
+        if unseen:
+            before, shows, ended = unseen
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout_at(ended+SEEN):
-                    while not await asyncio.to_thread(touched, before, await self.fresh(ended), spot):
+                    while not await asyncio.to_thread(shows, before, await self.fresh(ended)):
                         await self.changed.wait()
 
     def outlived(self, row):
@@ -543,7 +545,7 @@ class Session:
                 await self.press('left')
             finally:
                 await self.lift('left')
-            self.clicked = before and (before, self.cursor, time.monotonic())
+            self.unseen = before and (before, partial(touched, spot=self.cursor), time.monotonic())
         elif op == 'drag':
             if value not in self.held_buttons:
                 await self.press(value)
@@ -559,7 +561,13 @@ class Session:
             key = playwright_key(value)
             if any(k in self.held_keys for k in key.split('+')):
                 raise ValueError('release overlapping held key before press')
+            shortcut = self.frames and (len(key) > 1 and '+' in key or {'Meta', 'Control'} & set(self.held_keys))
+            if shortcut and row['step'] > 1:  # what the input before it changed must not pass for its effect
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self.fresh(self.started+self.history[row['step']-2]['end_ms']/1000), SEEN)
+            before = self.frames[-1] if shortcut else None
             await (keyboard.type if len(key) == 1 and not self.held_keys else keyboard.press)(key)  # type keeps capitals
+            self.unseen = before and (before, altered, time.monotonic())
         elif op == 'text':
             if await self.text_field_focused() is False:
                 row['text_field_focused'] = False  # told to the model, still typed

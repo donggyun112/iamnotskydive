@@ -82,6 +82,12 @@ def touched(before, after, spot):
     return one.shape != other.shape or bool((cv.absdiff(one, other).max(axis=2) > SHADE).mean() > TOUCHED)
 
 
+def altered(before, after):
+    """Whether anything on the screen looks different, if only in its shade, and is more than a blinking text cursor."""
+    one, other = decode(before.jpg), decode(after.jpg)
+    return one.shape != other.shape or bool((cv.absdiff(one, other).max(axis=2) > SHADE).sum() > OTHER)
+
+
 def jumped(before, seen, after, y, span=slice(None)):
     """Whether something in the line at this height became something else at once after the model saw it: a list that moved up,
     a dialog. What moves by itself changes little by little, and the model may have aimed at where it is going.

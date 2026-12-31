@@ -59,6 +59,22 @@ class Carrying(unittest.IsolatedAsyncioTestCase):
         self.assertLess(await keys(BLANK, elsewhere, there), 1000*SEEN-100)
         self.assertGreaterEqual(await keys(elsewhere), 1000*SEEN-10)  # it never shows there
 
+    async def test_text_waits_until_a_shortcut_shows(self):
+        s = session()
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            for act in (dict(action='key', value='ctrl+a'), dict(action='text', value='84000'), dict(action='key', value='5')):
+                s.admit(r, act)
+            for n, picture in enumerate((BLANK, jpg(100)), 2):
+                await asyncio.sleep(.05)
+                self.assertEqual(s.finished, 1)
+                frame(s, n, picture=picture)
+        shortcut, text, five = s.history
+        self.assertEqual([h['status'] for h in s.history], ['ACK']*3)
+        self.assertLess(text['start_ms']-shortcut['end_ms'], 1000*SEEN-100)
+        self.assertLess(five['start_ms']-text['end_ms'], 50)
+
     async def test_text_over_the_screen(self):
         s, drawn = session(), []
         frame(s)
