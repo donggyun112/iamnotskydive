@@ -18,6 +18,9 @@ LINE = 16      # pixels above and below a click that are compared with what the 
                # with the same button in every line only the text at its start tells the lines apart
 OTHER = 120    # changed pixels in it that make it something else. A blinking text cursor is about 45
 
+SHADE = 10     # a color changed when it moved more than this. A cell that is selected may only become a little darker
+TOUCHED = .3   # share of what is around a click that has to change color. In a sudoku it was .62 or more, and 0 without a click
+
 
 @dataclass
 class Frame:
@@ -70,6 +73,13 @@ def difference(one, other, bounds=None):
         if not one.size:
             return OTHER+1
     return cv.countNonZero(cv.threshold(cv.cvtColor(cv.absdiff(one, other), cv.COLOR_BGR2GRAY), VISIBLE, 255, cv.THRESH_BINARY)[1])
+
+
+def touched(before, after, spot):
+    """Whether what is around the place of a click looks different, if only in its shade."""
+    x, y = (round(v) for v in spot)
+    one, other = (decode(f.jpg)[max(0, y-LINE):y+LINE, max(0, x-LINE):x+LINE] for f in (before, after))
+    return one.shape != other.shape or bool((cv.absdiff(one, other).max(axis=2) > SHADE).mean() > TOUCHED)
 
 
 def jumped(before, seen, after, y, span=slice(None)):

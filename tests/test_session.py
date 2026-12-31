@@ -8,8 +8,8 @@ import numpy as np
 
 from engine.commands import Lines
 from engine.screen import Changes
-from engine.session import Duplicate, Refused, Stale
-from tests.fakes import frame, reply, session
+from engine.session import SEEN, Duplicate, Refused, Stale
+from tests.fakes import BLANK, frame, jpg, reply, session
 
 CLICK, RELEASE, DRAG = dict(action='click'), dict(action='release'), dict(action='drag', button='left')
 
@@ -38,6 +38,26 @@ class Carrying(unittest.IsolatedAsyncioTestCase):
                 s.admit(r, act)
         self.assertEqual(s.page.done, [('move', 688, 445), ('down', 'left'), ('up', 'left'), ('move', 1375, 889)])
         self.assertEqual([h['status'] for h in s.history], ['ACK']*3)
+
+    async def test_a_key_waits_until_a_click_shows_at_its_place(self):
+        async def keys(*pictures):
+            s = session()
+            frame(s)
+            r = reply(s)
+            async with working(s):
+                for act in (move(512, 330), CLICK, dict(action='key', value='5'), dict(action='key', value='6')):
+                    s.admit(r, act)
+                for n, picture in enumerate(pictures, 2):
+                    await asyncio.sleep(.05)
+                    self.assertEqual(s.finished, 2)
+                    frame(s, n, picture=picture)
+            self.assertEqual([h['status'] for h in s.history], ['ACK']*4)
+            _, click, five, six = s.history
+            self.assertLess(six['start_ms']-five['end_ms'], 50)  # only the first one waits
+            return five['start_ms']-click['end_ms']
+        elsewhere, there = jpg(100), jpg(660)  # the click is at 688,445
+        self.assertLess(await keys(BLANK, elsewhere, there), 1000*SEEN-100)
+        self.assertGreaterEqual(await keys(elsewhere), 1000*SEEN-10)  # it never shows there
 
     async def test_text_over_the_screen(self):
         s, drawn = session(), []
@@ -141,7 +161,7 @@ class Carrying(unittest.IsolatedAsyncioTestCase):
         async with working(s):
             for act in (move(10), CLICK, dict(action='key', value='7'), move(20), CLICK):
                 s.admit(r, act)
-            await asyncio.sleep(.1)
+            await asyncio.sleep(SEEN+.1)
             self.assertEqual(s.finished, 4)
             frame(s, 2)
         self.assertEqual(s.finished, 5)

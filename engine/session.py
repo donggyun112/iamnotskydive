@@ -16,13 +16,13 @@ from types import SimpleNamespace
 from playwright.async_api import Error as PlaywrightError
 
 from .commands import MODIFIERS, playwright_key
-from .screen import LINE, OTHER, Changes, Frame, decode, difference, jumped
+from .screen import LINE, OTHER, Changes, Frame, decode, difference, jumped, touched
 
 STEP = 64        # pixels between two pointer positions while a button is down
 STEP_S = .004    # seconds between them
 REPEAT_AFTER_S, REPEAT_S = .25, .04  # a key that stays down starts to repeat after this long, and then this often
 MOST_WAITING = 4  # gestures that may wait for the executor. A longer reply is read on once there is room.
-SEEN = .5     # seconds a click waits at the most for a capture taken after the input before it
+SEEN = .5     # seconds a click or key waits at the most for a capture that could show the input before it
 EFFECT = 1.5  # seconds after a click or key in which a change of the scene is its effect. In a quiz the next question came .7 to 1.2 s
 #             later, with an empty screen before it, and replies about the empty one gave the last answer again
 ALIVE = ('queued', 'in flight', 'ACK')
@@ -93,6 +93,7 @@ class Session:
         self.held_buttons = set()
         self.held_keys = []
         self.repeating = None  # the task that repeats the key held last
+        self.clicked = None    # the last click, until a key follows: the capture before it, its place and when it ended
         self.card = None       # the color behind the text written over the screen
         self.history = []         # every admitted command, see enqueue
         self.finished = 0         # how many of them have ended
@@ -443,6 +444,8 @@ class Session:
             if previous != 'ACK' and (row['needs_previous'] or row['follows'] and row['action'] != 'release'):
                 row['status'] = 'superseded'
             if row['status'] != 'superseded':
+                if row['action'] in ('key', 'hold', 'text'):
+                    await self.taken_in()
                 row.update(status='in flight', start_ms=self.ms())
                 try:
                     await self.send(row)
@@ -467,6 +470,17 @@ class Session:
                 and before['target'] != row['target']):
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self.fresh(self.started+(before['end_ms']+1)/1000), SEEN)
+
+    async def taken_in(self):
+        """A key right after a click waits until the place of the click looks different: a sudoku that had not selected the
+        cell yet put the digit into the one selected before. Not every click shows there, so not for long."""
+        clicked, self.clicked = self.clicked, None
+        if clicked:
+            before, spot, ended = clicked
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout_at(ended+SEEN):
+                    while not await asyncio.to_thread(touched, before, await self.fresh(ended), spot):
+                        await self.changed.wait()
 
     def outlived(self, row):
         """Whether the screen became another one after the first command of the same reply, so that this one would hit
@@ -524,10 +538,12 @@ class Session:
                 raise ValueError('button already held')
             if row['target'] != tuple(round(v) for v in self.cursor):
                 raise ValueError('pointer changed before click')
+            before = self.frames[-1] if self.frames else None
             try:
                 await self.press('left')
             finally:
                 await self.lift('left')
+            self.clicked = before and (before, self.cursor, time.monotonic())
         elif op == 'drag':
             if value not in self.held_buttons:
                 await self.press(value)
