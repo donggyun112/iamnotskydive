@@ -15,6 +15,8 @@ session.py       admits commands and carries them out in order
 notes.py         memo and history commands, also over earlier sessions
 summary.py       keeps what left the requests as a short text
 ink.py           text and drawings over the screen, for the user
+settings.py      what the user chose, and the API keys
+window.py        shows that
 viewer.py        shows the task in a window of its own
 """
 import asyncio
@@ -74,13 +76,14 @@ async def run(page, goal, out, viewer=None, words=None, named=None, agent=None, 
     """Work on the goal until the model says it is done. Everything that happened is written to the folder `out`.
     `words` is a queue of what the user adds meanwhile, Words when a microphone is among it. Without a goal, the goal is what
     that hears. `named` is called with each step of the plan it comes to. `agent` is 'claude' or 'codex' to let that do it,
-    with `model` if given. Without an agent, `model` is a Claude model to use with an API key. `plan` uses the ChatGPT plan of the user who signed in instead of an API key.
+    with `model` if given. `plan` uses the ChatGPT plan of the user who signed in instead of an API key,
+    with `model` if given. Without both, `model` is a Claude model to use with an API key.
 
     Returns 'done', 'blocked' when the model gets nowhere, or 'quiet' when what was heard asked for nothing. An error of the page or the service is raised after the inputs were released and the records written."""
     spoken, goal = goal is None, goal or SPOKEN
     s = Session(page, goal, out, spoken)
     conversation = Conversation(out, goal, named, ink=bool(getattr(page, 'ink', None)))
-    terra = AGENTS[agent](s.out, conversation.system['content'], model) if agent else Claude(model) if model else Terra(plan)
+    terra = AGENTS[agent](s.out, conversation.system['content'], model) if agent else Terra(plan, model) if plan or not model else Claude(model)
     page.on('download', s.download)
     page.on('filechooser', lambda chooser: chooser.set_files([]))  # no file of the user's ever reaches the page
     terra.plans = not spoken  # nobody would wait that long for the first word

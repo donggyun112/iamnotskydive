@@ -188,6 +188,24 @@ def token():
         return account['access_token']
 
 
+def models():
+    """The models the plan can use that see pictures, in the order of OpenAI."""
+    asked = urllib.request.Request(API+'/models', headers={'Authorization': 'Bearer '+token()})
+    with urllib.request.urlopen(asked, timeout=15) as answer:
+        found = json.load(answer)['models']
+    return [m['slug'] for m in found if m.get('visibility') == 'list' and 'image' in m.get('input_modalities', ())]
+
+
+def who():
+    """The email of the account in use, or nothing when nobody is signed in. Asks no service and waits for no other process."""
+    try:
+        saved = json.loads(FILE.read_text())
+    except (OSError, ValueError):
+        return ''
+    account = saved['accounts'].get(saved['active']) or {}
+    return account.get('email') or 'Signed in' if account.get('refresh_token') else ''
+
+
 def sign_out():
     """Whether the service confirmed it. The account is forgotten here either way, except for its registration."""
     with store() as saved:

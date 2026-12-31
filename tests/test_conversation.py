@@ -173,6 +173,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
         first, later = terra.payload([SYSTEM], True), terra.payload([SYSTEM], False)
         self.assertEqual((first['reasoning'], 'temperature' in first), (dict(effort='high'), False))
         self.assertEqual((later['reasoning'], later['temperature']), (dict(effort='none'), .3))
+        self.assertEqual([terra.payload([SYSTEM], False, m)['reasoning']['effort'] for m in ('gpt-6-luna', 'gpt-6.3-astra')], ['none', 'low'])
         self.assertFalse(later['store'])
         login = terra.codex_payload(later)
         self.assertEqual((login['instructions'], login['input'], 'temperature' in login), (SYSTEM['content'], [], False))

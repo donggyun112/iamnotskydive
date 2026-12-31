@@ -16,33 +16,36 @@ from .pace import LANES
 
 URL = 'wss://api.openai.com/v1/responses'
 MODEL = 'gpt-6.1-terra'
+AT_ONCE = (MODEL, 'gpt-6-luna', 'gpt-6-sol', 'gpt-5.6-luna')  # answer without reasoning. The others refuse that
 SIDE = LANES         # the lane beside those of the work, for summaries
 SILENCE = 20         # seconds without any event before a reply counts as lost
 THINKING = 180       # the same while the model reasons
 ENDED = ('response.completed', 'response.failed', 'response.incomplete', 'response.cancelled', 'error')
 
 
+kept = None  # looks a key up in the Keychain, where the launcher for the Mac sets it
+
+
 def setting(*names):
-    """The first of these from the environment, else from the file DOT_ENV names."""
+    """The first of these from the Keychain, else from the environment, else from the file DOT_ENV names."""
     saved = {}
     if os.getenv('DOT_ENV'):
         for line in Path(os.environ['DOT_ENV']).read_text().splitlines():
             name, _, value = line.partition('=')
             saved[name.strip()] = value.strip().strip('"\'')
-    return next((v for where in (os.environ, saved) for n in names if (v := where.get(n))), None)
+    return next((v for find in (kept, os.environ.get, saved.get) if find for n in names if (v := find(n))), None)
 
 
 def api_key():
-    """OPENAI_API_KEY from the environment, else OPENAI_API_KEY or LLM_API_KEY from the file DOT_ENV names."""
-    key = os.getenv('OPENAI_API_KEY') or setting('OPENAI_API_KEY') or setting('LLM_API_KEY')
+    key = setting('OPENAI_API_KEY', 'LLM_API_KEY')
     if not key or key.startswith('sk-or-'):  # an OpenRouter key is never sent to OpenAI
         raise RuntimeError('an OpenAI key is needed in OPENAI_API_KEY, or in the file DOT_ENV names')
     return key
 
 
-def payload(messages, think):
+def payload(messages, think, model=MODEL):
     """A new task is thought through once, and later whatever the model asks time for. Every other request is answered at once."""
-    body = dict(type='response.create', model=MODEL, reasoning=dict(effort='high' if think else 'none'),
+    body = dict(type='response.create', model=model, reasoning=dict(effort='high' if think else 'none' if model in AT_ONCE else 'low'),
                 service_tier='fast', store=False, input=messages)
     return body if think else dict(body, temperature=.3)  # not accepted together with reasoning
 
@@ -113,8 +116,8 @@ async def api_lanes(plan=False):
 class Terra:
     plans = True  # the first request of a task reasons
 
-    def __init__(self, plan=False):
-        self.plan = plan  # the user's ChatGPT plan pays
+    def __init__(self, plan=False, model=None):
+        self.plan, self.model = plan, model or MODEL  # the user's ChatGPT plan pays
 
     async def open(self, log):
         self.log = log
@@ -161,7 +164,7 @@ class Terra:
         events = asyncio.Queue()
         self.replies[i] = number, events
         think = think or self.plans and number == 1
-        body = payload(messages, think)
+        body = payload(messages, think, self.model)
         data = json.dumps(self.form(body), ensure_ascii=False, separators=(',', ':'))
         await self.lanes[i].send(data)
         self.log('sent', reply=number, lane=i, messages=len(messages), bytes=len(data.encode()))

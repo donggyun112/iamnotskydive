@@ -10,12 +10,14 @@ from pathlib import Path
 
 import objc
 import Quartz
-from AppKit import (NSApplication, NSAttributedString, NSBezierPath, NSButton, NSColor, NSFont, NSFontAttributeName,
+from AppKit import (NSApplication, NSAttributedString, NSBezierPath, NSButton, NSColor, NSEvent, NSFont, NSFontAttributeName,
                     NSForegroundColorAttributeName, NSImage, NSMenu, NSMenuItem, NSPanel, NSScreen, NSFloatingWindowLevel,
-                    NSTextAlignmentCenter, NSTextField, NSTimer, NSView, NSVisualEffectView, NSWorkspace)
+                    NSStatusBar, NSTextAlignmentCenter, NSTextField, NSTimer, NSView, NSVisualEffectView, NSWorkspace)
 from Foundation import NSDistributedNotificationCenter, NSObject, NSUserDefaults
 
+from . import settings
 from .ink import Ink
+from .window import Window
 
 WIDTH, HEIGHT = 240, 36
 FLOWER = 32          # size of what turns below the field
@@ -24,6 +26,7 @@ NAME, GAP = 28, 6    # height of the name of the step, and its distance from the
 RING = 3             # the blue line around the field while it takes typing
 DOWN, UP, DRAGGED = 1, 2, 6  # mouse events
 SLACK = 3            # a hand moves this far in a click
+TOP, SIDE = 4, 8     # distance from the menu bar, and from the left or right edge of the screen
 PLACE = 'iamnotskydive.bar.place'  # where macOS keeps the place the user gave the field
 HINT = 'Control computer'
 LISTENER = Path(__file__).resolve().parent.parent/'native/target/release/listen'  # native/build.sh makes it
@@ -139,12 +142,12 @@ def shimmer(label):
     label.layer().setMask_(band)
 
 
-def picture(draw):
-    """An icon of 24 by 24 points in the colour of its button."""
+def picture(draw, size=24):
+    """An icon in the colour of its button."""
     def paint(rect):
         draw()
         return True
-    image = NSImage.imageWithSize_flipped_drawingHandler_((24, 24), False, paint)
+    image = NSImage.imageWithSize_flipped_drawingHandler_((size, size), False, paint)
     image.setTemplate_(True)
     return image
 
@@ -165,6 +168,24 @@ def square():
     NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(((7.5, 7.5), (9, 9)), 2, 2).fill()
 
 
+def mark():
+    """The symbol of the app, 20 by 20: the engine's pointer (see desktop.py) and the ring of a press."""
+    x, y = 8.4, 11.6
+    ring = NSBezierPath.bezierPath()
+    ring.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle_((x, y), 5.2, 0, 269)  # open where the pointer is
+    ring.setLineWidth_(1.4)
+    ring.stroke()
+    tip = NSBezierPath.bezierPath()
+    tip.moveToPoint_((x, y))
+    for right, down in ((21, 8), (11, 12), (7.5, 22)):
+        tip.lineToPoint_((x+.4*right, y-.4*down))
+    tip.closePath()
+    tip.setLineWidth_(1.2)
+    tip.setLineJoinStyle_(1)
+    tip.fill()
+    tip.stroke()
+
+
 class Bar(NSObject):
     def open(self):
         self.work = self.ear = None
@@ -172,9 +193,11 @@ class Bar(NSObject):
         self.stopping = self.leaving = False
         self.placing = False
         self.place = NSUserDefaults.standardUserDefaults().arrayForKey_(PLACE)  # the left and upper edge
+        self.moved = False  # by the user, who may still hold it
         if not self.place or not self.area():
             area = NSScreen.screens()[0].visibleFrame()  # the screen the engine works on
-            self.place = area.origin.x+(area.size.width-WIDTH)/2-RING, area.origin.y+area.size.height-56+RING
+            self.place = area.origin.x+(area.size.width-WIDTH)/2-RING, area.origin.y+area.size.height
+        self.place = self.nearest()
         self.panel = Panel.alloc().initWithContentRect_styleMask_backing_defer_(
             ((0, 0), (WIDTH+2*RING, HEIGHT+2*RING)), 128, 2, False)  # takes typing without making this the active app
         self.panel.setLevel_(NSFloatingWindowLevel)
@@ -225,6 +248,7 @@ class Bar(NSObject):
         self.named = background(WIDTH, NAME)
         self.words = NSView.alloc().initWithFrame_(((0, 0), (WIDTH, NAME)))
         self.words.addSubview_(self.name)
+        self.using = ''
         put(self.named, self.words)
         self.flower = Flower.alloc().initWithFrame_(((RING+(WIDTH-FLOWER)/2, 0), (FLOWER, FLOWER)))
         self.flower.grow()
@@ -239,6 +263,15 @@ class Bar(NSObject):
         self.panel.setDelegate_(self)
         self.show_(HINT)
         self.panel.orderFrontRegardless()
+        self.icon = NSStatusBar.systemStatusBar().statusItemWithLength_(-1)
+        self.icon.button().setImage_(picture(mark, 20))
+        self.icon.button().setToolTip_('I Am Not Skydive')
+        self.icon.button().setAccessibilityLabel_('I Am Not Skydive')
+        self.choices = NSMenu.alloc().init()
+        self.choices.setAutoenablesItems_(False)
+        self.choices.setDelegate_(self)  # filled each time it opens
+        self.icon.setMenu_(self.choices)
+        self.icon.setAutosaveName_('iamnotskydive')  # macOS keeps the place the user drags it to
 
     def show_(self, hint):
         """The field, and while it works the flower or the name of the step below it."""
@@ -283,6 +316,24 @@ class Bar(NSObject):
         x, y = self.place[0]+WIDTH/2+RING, self.place[1]-HEIGHT/2-RING
         return next((s.visibleFrame() for s in NSScreen.screens() if Quartz.CGRectContainsPoint(s.frame(), (x, y))), None)
 
+    @objc.python_method
+    def nearest(self):
+        """Below the menu bar at the left, in the middle or at the right, whichever is closest to where the field is."""
+        area = self.area() or (self.panel.screen() or NSScreen.screens()[0]).visibleFrame()
+        left, room = area.origin.x-RING, area.size.width-WIDTH
+        return min((left+SIDE, left+room/2, left+room-SIDE), key=lambda x: abs(x-self.place[0])), area.origin.y+area.size.height-TOP+RING
+
+    @objc.python_method
+    def settle(self):
+        """Once the user has let go of it."""
+        self.moved, self.place = False, self.nearest()
+        NSUserDefaults.standardUserDefaults().setObject_forKey_(self.place, PLACE)
+        size = self.panel.frame().size
+        self.placing = True
+        self.panel.setFrame_display_animate_(((self.place[0], self.place[1]-size.height), size), True,
+                                             not NSWorkspace.sharedWorkspace().accessibilityDisplayShouldReduceMotion())
+        self.placing = False
+
     def selects_(self, point):
         """Whether a drag from there is over text in the field."""
         return bool(self.field.stringValue()) and self.panel.contentView().hitTest_(point) in (self.field, self.field.currentEditor())
@@ -290,8 +341,7 @@ class Bar(NSObject):
     def windowDidMove_(self, note):
         if not self.placing:  # the user did it
             frame = self.panel.frame()
-            self.place = frame.origin.x, frame.origin.y+frame.size.height
-            NSUserDefaults.standardUserDefaults().setObject_forKey_(self.place, PLACE)
+            self.place, self.moved = (frame.origin.x, frame.origin.y+frame.size.height), True
 
     def glow(self):
         colour = NSColor.keyboardFocusIndicatorColor() if self.panel.isKeyWindow() else NSColor.clearColor()
@@ -308,19 +358,73 @@ class Bar(NSObject):
         if not words or self.stopping:
             return  # while it stops, the words stay in the field
         if not self.tell(said=words):
+            if self.lacking():
+                return  # they stay in the field
             self.begin('--', words)
         self.field.setStringValue_('')
         self.show_(HINT)
         self.give_back()
 
+    def menuNeedsUpdate_(self, choices):
+        """What can do the work. A press changes to it."""
+        choices.removeAllItems()
+
+        def add(title, action=None):
+            item = choices.addItemWithTitle_action_keyEquivalent_(title, action, '')
+            item.setTarget_(self)
+            item.setEnabled_(bool(action))
+            return item
+        if self.work and not self.idle:
+            add('Working with '+self.using)
+            choices.addItem_(NSMenuItem.separatorItem())
+        add('Set by the options of this start' if self.fixed else 'Next request runs with' if self.work and not self.idle else 'Runs with')
+        now = self.fixed or settings.load()
+        for i, way in enumerate(settings.ways()):
+            (who, model), lacks = settings.names(way), settings.missing(way) and settings.LACKS[way['mode']]
+            same = way['mode'] == now['mode'] and (way['mode'] != 'agent' or way['agent'] == now['agent'])
+            if same and self.fixed:
+                model = settings.names(now)[1]
+            item = add(who, None if self.fixed else 'use:')
+            if item.respondsToSelector_('setSubtitle:'):
+                item.setSubtitle_(lacks or model)
+            else:  # before macOS 14.4
+                item.setTitle_(f'{who} · {lacks or model}')
+            item.setTag_(i)
+            item.setState_(same)
+        choices.addItem_(NSMenuItem.separatorItem())
+        add('Settings…', 'settings:')
+        add('Quit', 'quit:')
+
+    def use_(self, sender):
+        way = settings.ways()[sender.tag()]
+        settings.save(mode=way['mode'], agent=way['agent'])
+        self.window.fill('')
+        self.lacking()
+
+    def settings_(self, sender):
+        self.window.open()
+
+    def quit_(self, sender):
+        self.leave()
+
+    @objc.python_method
+    def lacking(self):
+        """Opens the settings when something is not set yet that the work needs."""
+        why = self.missing()
+        if why:
+            self.window.open(why)
+        return why
+
     @objc.python_method
     def begin(self, *goal):
         """Without a goal it waits for what the microphone hears."""
+        self.window.close()  # the model does not see it, and it would be in the way of its clicks
         self.work = subprocess.Popen([*self.command, *goal], start_new_session=True,  # Ctrl+C reaches it through stop
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf-8')
         os.set_blocking(self.work.stdout.fileno(), False)
         self.heard, self.idle = b'', not goal
         self.name.setStringValue_('')
+        self.using = ' · '.join(settings.names(self.fixed or settings.load()))
 
     @objc.python_method
     def give_back(self):
@@ -351,6 +455,8 @@ class Bar(NSObject):
         if self.stopping:
             return
         if LISTENER.is_file():
+            if not self.work and self.lacking():
+                return
             self.sound = b''
             self.ear = subprocess.Popen([str(LISTENER)], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
             os.set_blocking(self.ear.stdout.fileno(), False)
@@ -421,6 +527,8 @@ class Bar(NSObject):
                 print(line, flush=True)
 
     def look_(self, timer):
+        if self.moved and not NSEvent.pressedMouseButtons():
+            self.settle()
         if self.ink:
             self.ink.watch()
         ended = self.work and self.work.poll() is not None  # before the last lines are read
@@ -448,26 +556,36 @@ class Bar(NSObject):
             self.leave()
 
 
-def menu():
-    """Never seen, but it is what makes Command+V and the like work in the field."""
-    bar, item, edit = NSMenu.alloc().init(), NSMenuItem.alloc().init(), NSMenu.alloc().init()
+def menu(bar):
+    """Seen only while the settings are open, but it is what makes Command+V and the like work in the field."""
+    whole, item, edit = NSMenu.alloc().init(), NSMenuItem.alloc().init(), NSMenu.alloc().init()
+    edit.addItemWithTitle_action_keyEquivalent_('Settings…', 'settings:', ',').setTarget_(bar)
     for title, action, key in (('Cut', 'cut:', 'x'), ('Copy', 'copy:', 'c'), ('Paste', 'paste:', 'v'), ('Undo', 'undo:', 'z'),
-                               ('Select All', 'selectAll:', 'a'), ('Quit', 'terminate:', 'q')):
+                               ('Select All', 'selectAll:', 'a'), ('Close', 'performClose:', 'w')):
         edit.addItemWithTitle_action_keyEquivalent_(title, action, key)
+    edit.addItemWithTitle_action_keyEquivalent_('Quit', 'quit:', 'q').setTarget_(bar)
     item.setSubmenu_(edit)
-    bar.addItem_(item)
-    return bar
+    whole.addItem_(item)
+    return whole
 
 
-def run(command):
-    """Show the field until Ctrl+C. `command` is started with the goal as its last argument."""
+def run(command, records, missing, first=False, fixed=None):
+    """Show the field until Ctrl+C. `command` is started with the goal as its last argument. `records` is the folder of the
+    sessions. `missing` says what has to be set before that can start. `first` opens the settings at once. `fixed`
+    is what the options of this start chose in place of the settings."""
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(1)  # no Dock icon
-    app.setMainMenu_(menu())
     bar = Bar.alloc().init()
+    app.setMainMenu_(menu(bar))
     bar.command = command
     bar.ink = None  # what the model wrote and drew over the screen
+    bar.missing, bar.fixed, bar.window = missing, fixed, Window.alloc().init()
+    bar.window.folder = records
+    bar.window.build()
+    bar.window.busy, bar.window.closed = lambda: bool(bar.work), bar.give_back
     bar.open()
+    if first:
+        bar.window.open('Choose what does the work.')
     # The timer also lets Python see Ctrl+C.
     NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(.05, bar, 'look:', None, True)
 

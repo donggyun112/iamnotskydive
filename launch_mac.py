@@ -1,7 +1,7 @@
 """Let the engine work on a goal on this Mac's whole main screen, with a pointer of its own.
 
 Everything visible on that screen is sent to the model and kept in runs/. Close what must stay private first.
-Without a goal, a field on the screen asks for one. Ctrl+C stops it."""
+Without a goal, a field on the screen asks for one. Without options, what is chosen in its settings counts. Ctrl+C stops it."""
 import argparse
 import asyncio
 import json
@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 import engine
-from engine import agents, bar, claude, login
+from engine import agents, bar, claude, login, settings, terra
 from engine.desktop import Desktop
 
 ROOT = Path(__file__).resolve().parent
@@ -102,31 +102,35 @@ def main():
     parser.add_argument('goal', nargs='?', help='what to do')
     parser.add_argument('--seconds', type=float, help='stop after this time')
     parser.add_argument('--agent', choices=engine.AGENTS, help='let Claude Code or Codex do it, on its own login')
-    parser.add_argument('--model', help='the model that agent uses. Without --agent, a Claude model to use with ANTHROPIC_API_KEY')
+    parser.add_argument('--model', help='the model that agent or your ChatGPT plan uses. Without either, a Claude model to use with ANTHROPIC_API_KEY')
     parser.add_argument('--chatgpt', action='store_true', help='use your ChatGPT plan instead of an API key. The first time, the browser asks you to sign in')
     parser.add_argument('--listen', action='store_true', help=argparse.SUPPRESS)  # the field adds to the request through stdin
     args = parser.parse_args()
     if (ROOT/'.env').is_file():
         os.environ.setdefault('DOT_ENV', str(ROOT/'.env'))
+    terra.kept = settings.key
+    chosen = args.agent or args.model or args.chatgpt  # or the settings count
+    who = dict(agent=args.agent, model=args.model, plan=args.chatgpt) if chosen else settings.options()
+    fixed = dict(mode='agent' if args.agent else 'plan' if args.chatgpt else 'api', model=args.model, plan_model=args.model or terra.MODEL, agent=args.agent,
+                 agent_models={args.agent: args.model or ''}) if chosen else None  # as in the settings
     if args.chatgpt and args.agent:
         parser.error('--chatgpt is for the engine itself, --agent has its own login')
-    if args.chatgpt and args.model:
-        parser.error('--chatgpt has one model only')
-    if args.model and not args.listen:  # the field has checked it
-        names = asyncio.run(agents.models(args.agent) if args.agent else claude.models())
-        if args.model not in names:
-            parser.error(f'{args.agent or "the Claude API"} has no model {args.model}. It has: '+', '.join(names))
     if args.chatgpt and not args.listen:
         try:
             login.token()
         except login.SignedOut:
             login.main()
+    if args.model and not args.listen:  # the field has checked it
+        names = login.models() if args.chatgpt else asyncio.run(agents.models(args.agent) if args.agent else claude.models())
+        if args.model not in names:
+            parser.error(f'{args.agent or ("the ChatGPT plan" if args.chatgpt else "the Claude API")} has no model {args.model}. It has: '+', '.join(names))
     if not args.goal and not args.listen:
         limit = ['--seconds', str(args.seconds)] if args.seconds else []
         return bar.run([sys.executable, str(ROOT/'launch_mac.py'), '--listen', *limit, *(['--agent', args.agent] if args.agent else []),
-                        *(['--model', args.model] if args.model else []), *(['--chatgpt'] if args.chatgpt else [])])
+                        *(['--model', args.model] if args.model else []), *(['--chatgpt'] if args.chatgpt else [])],
+                       ROOT/'runs', (lambda: '') if chosen else settings.missing, first=not chosen and not settings.FILE.is_file(), fixed=fixed)
     try:
-        status = asyncio.run(play(args.goal, args.seconds, args.listen, agent=args.agent, model=args.model, plan=args.chatgpt))
+        status = asyncio.run(play(args.goal, args.seconds, args.listen, **who))
     except (KeyboardInterrupt, asyncio.CancelledError):
         status = 'stopped'
     print(status)
