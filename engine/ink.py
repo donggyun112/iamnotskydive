@@ -16,31 +16,27 @@ LINGER = .5     # seconds it stays when the pointer has left
 MARGIN = 16     # pixels a line of text keeps from the right edge of the screen. A longer one goes on below
 
 
-def near(a, b, c, d):
-    """The distance between the lines from a to b and from c to d."""
-    def to_line(p, a, b):
-        (x, y), (dx, dy) = a, (b[0]-a[0], b[1]-a[1])
-        t = max(0, min(1, ((p[0]-x)*dx+(p[1]-y)*dy)/(dx*dx+dy*dy or 1)))
-        return math.dist(p, (x+t*dx, y+t*dy))
+def flat(item):
+    """A see-through stroke ends flat, as one of a marker does. A wide one is a background."""
+    return item['tool'] == 'pen' and item['color'][3] < 1 and len(set(item['points'])) > 1  # one point is a dot
 
-    def side(a, b, p):
-        return (b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0])
-    if side(a, b, c)*side(a, b, d) < 0 and side(c, d, a)*side(c, d, b) < 0:
-        return 0
-    return min(to_line(a, c, d), to_line(b, c, d), to_line(c, a, b), to_line(d, a, b))
+
+def outline(item):
+    """The edge of a stroke or a text."""
+    if item['tool'] == 'text':
+        return Quartz.CGPathCreateWithRect((item['at'], item['box']), None)
+    return Quartz.CGPathCreateCopyByStrokingPath(stroke(item['points']), None, item['size'], 0 if flat(item) else 1, 1, 10)
 
 
 def touches(eraser, item):
     """Whether the eraser passes over any part of a text or a stroke."""
-    path = eraser['points']
-    if item['tool'] == 'pen':
-        other, reach = item['points'], (eraser['size']+item['size'])/2
-    else:
-        (x, y), (w, h) = item['at'], item['box']
-        if any(x <= px <= x+w and y <= py <= y+h for px, py in path):
-            return True
-        other, reach = [(x, y), (x+w, y), (x+w, y+h), (x, y+h), (x, y)], eraser['size']/2
-    return any(near(a, b, c, d) <= reach for a, b in zip(path, path[1:] or path) for c, d in zip(other, other[1:] or other))
+    return bool(Quartz.CGPathIntersectsPath(outline(eraser), outline(item), False))
+
+
+def erased(eraser, items):
+    """What the eraser leaves. A see-through stroke stays when something drawn on it goes."""
+    hit = [touches(eraser, i) for i in items]
+    return [i for k, i in enumerate(items) if not hit[k] or flat(i) and any(hit[k+1:])]
 
 
 def cards(items):
@@ -63,7 +59,10 @@ def bounds(items):
     """Left, top, right and bottom of all of them, with their cards."""
     boxes = [card[2:] for card in cards(items)]
     for i in items:
-        if i['tool'] == 'pen':
+        if flat(i):
+            (left, top), (w, h) = Quartz.CGPathGetPathBoundingBox(outline(i))
+            boxes.append((left, top, left+w, top+h))
+        elif i['tool'] == 'pen':
             (xs, ys), half = zip(*i['points']), i['size']/2
             boxes.append((min(xs)-half, min(ys)-half, max(xs)+half, max(ys)+half))
         else:
@@ -77,8 +76,10 @@ def together(items):
     """What the user sees as one thing: the lines on one card, and strokes that touch, such as the parts of an arrow."""
     def joined(a, b):
         if a['tool'] == b['tool'] == 'pen':
-            return touches(a, b)
+            (p, (l, t, r, u)), (q, (x, y, z, w)) = edges[id(a)], edges[id(b)]
+            return l <= z and x <= r and t <= w and y <= u and Quartz.CGPathIntersectsPath(p, q, False)
         return bool(a.get('card') and b.get('card')) and len(cards([a, b])) == 1
+    edges = {id(i): (outline(i), bounds([i])) for i in items if i['tool'] == 'pen'}
     groups = []
     for item in sorted(items, key=lambda i: i['points'][0][1]):  # from the top, as cards grow
         mine = [g for g in groups if any(joined(i, item) for i in g)]
@@ -86,12 +87,12 @@ def together(items):
     return groups
 
 
-def pointed(items, x, y):
-    """The smallest thing at this point."""
+def pointed(groups, x, y):
+    """The smallest thing at this point, of what `together` found."""
     def size(box):
         return (box[2]-box[0])*(box[3]-box[1])
-    here = [g for g in together(items) if (b := bounds(g))[0]-4 <= x <= b[2]+4 and b[1]-4 <= y <= b[3]+4]
-    return min(here, key=lambda g: size(bounds(g)), default=None)
+    here = [(size(b), k) for k, g in enumerate(groups) if (b := bounds(g))[0]-4 <= x <= b[2]+4 and b[1]-4 <= y <= b[3]+4]
+    return groups[min(here)[1]] if here else None
 
 
 def stroke(points):
@@ -133,7 +134,7 @@ class Ink:
         screen = NSScreen.screens()[0]  # the one the model works on
         self.width, self.height = screen.frame().size
         self.scale = screen.backingScaleFactor()
-        self.items = []
+        self.items, self.groups = [], None  # the groups are looked for when the pointer is
         self.window = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(((0, 0), (self.width, self.height)), 0, 2, False)
         self.window.setTitle_(TITLE)
         self.window.setAnimationBehavior_(2)  # gone at once, without fading
@@ -173,7 +174,9 @@ class Ink:
         """Called again and again: shows the X while the user's pointer is on something."""
         at, now = NSEvent.mouseLocation(), time.monotonic()
         x, y = at.x, self.height-at.y
-        found = pointed(self.items, x, y)
+        if self.groups is None:
+            self.groups = together(self.items)
+        found = pointed(self.groups, x, y)
         if self.under:
             (left, bottom), (w, h) = self.panel.frame()
             if left <= at.x <= left+w and bottom <= at.y <= bottom+h:
@@ -203,7 +206,7 @@ class Ink:
         if item['tool'] == 'clear':
             self.items = []
         elif item['tool'] == 'eraser':
-            self.items = [i for i in self.items if not touches(item, i)]
+            self.items = erased(item, self.items)
         elif item['tool'] == 'pen':
             self.items.append(item)
         else:
@@ -221,6 +224,7 @@ class Ink:
 
     def show(self):
         self.hide()
+        self.groups = None
         CATransaction.begin()
         CATransaction.setDisableActions_(True)
         layers = []
@@ -238,7 +242,7 @@ class Ink:
                 layer.setFillColor_(None)
                 layer.setLineWidth_(item['size'])
                 layer.setLineJoin_('round')
-                layer.setLineCap_('round')
+                layer.setLineCap_('butt' if flat(item) else 'round')
             else:
                 layer = Quartz.CATextLayer.layer()
                 layer.setString_(self.written(item))

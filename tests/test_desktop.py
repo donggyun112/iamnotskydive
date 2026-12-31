@@ -37,9 +37,9 @@ class Clicks(unittest.TestCase):
 
     def test_the_eraser_and_the_cards(self):
         from engine import ink
-        line = dict(tool='pen', points=[(0, 0), (100, 0)], size=6)
+        line = dict(tool='pen', points=[(0, 0), (100, 0)], size=6, color=(1, 0, 0, 1))
         word = lambda y, x=10, **kw: dict(dict(tool='text', at=(x, y), box=(80, 30), size=28, card=(1, 1, 1, 1)), **kw)
-        rub = lambda *points: dict(points=points, size=20)
+        rub = lambda *points: dict(tool='eraser', points=points, size=20)
         self.assertTrue(ink.touches(rub((50, -50), (50, 50)), line))
         self.assertTrue(ink.touches(rub((50, 12)), line))
         self.assertFalse(ink.touches(rub((50, 40), (90, 40)), line))
@@ -51,14 +51,28 @@ class Clicks(unittest.TestCase):
     def test_what_one_x_closes(self):
         from engine import ink
         word = lambda y, x=100, card=(1, 1, 1, 1): dict(tool='text', points=[(x, y)], at=(x, y), box=(80, 30), size=28, card=card)
-        pen = lambda *points: dict(tool='pen', points=points, size=6)
+        pen = lambda *points: dict(tool='pen', points=points, size=6, color=(1, 0, 0, 1))
         items = [word(145), word(100), word(190), word(400), word(450, card=None), pen((0, 600), (50, 600)), pen((40, 590), (50, 600), (40, 610)),
                  pen((300, 600), (350, 600)), pen((0, 0), (900, 0), (900, 900), (0, 900))]
         self.assertEqual(sorted(len(g) for g in ink.together(items)), [1, 1, 1, 1, 2, 3])
-        self.assertEqual(len(ink.pointed(items, 120, 160)), 3)
-        self.assertEqual(ink.pointed(items, 320, 600), [items[7]])
-        self.assertEqual(ink.pointed(items, 600, 300), [items[8]])
-        self.assertIsNone(ink.pointed(items, 1200, 300))
+        groups = ink.together(items)
+        self.assertEqual(len(ink.pointed(groups, 120, 160)), 3)
+        self.assertEqual(ink.pointed(groups, 320, 600), [items[7]])
+        self.assertEqual(ink.pointed(groups, 600, 300), [items[8]])
+        self.assertIsNone(ink.pointed(groups, 1200, 300))
+
+    def test_a_see_through_stroke_is_a_flat_background(self):
+        from engine import ink
+        pen = lambda alpha, size, *points: dict(tool='pen', points=points, size=size, color=(1, 1, 1, alpha))
+        rub = lambda *points: dict(tool='eraser', points=points, size=10)
+        ground, mouth, far = pen(.8, 480, (600, 300), (600, 700)), pen(1, 6, (540, 600), (600, 630), (680, 610)), pen(1, 6, (600, 200), (620, 200))
+        self.assertEqual(ink.bounds([ground]), (360, 300, 840, 700))
+        items = [ground, mouth, far]
+        self.assertEqual(ink.erased(rub((600, 620), (610, 622)), items), [ground, far])  # only what is on it
+        self.assertEqual(ink.erased(rub((400, 350)), items), [mouth, far])
+        self.assertEqual(ink.erased(rub((600, 250)), items), items)  # past its flat end
+        self.assertEqual(ink.erased(rub((600, 200)), items), [ground, mouth])
+        self.assertEqual(sorted(len(g) for g in ink.together(items)), [1, 2])
 
     def test_a_figure_in_a_clear_window_is_noticed(self):
         from engine import desktop
