@@ -31,6 +31,11 @@ def trusted(ask=False):
     return check(objc.pyobjc_id(options))
 
 
+def forbidden():
+    """Whether macOS keeps the screen, or the mouse and keyboard, from this."""
+    return not (Quartz.CGPreflightScreenCaptureAccess() and trusted())
+
+
 def listening():
     """True, False, or None while macOS has not asked the user yet."""
     objc.loadBundle('AVFoundation', {}, '/System/Library/Frameworks/AVFoundation.framework')
@@ -215,13 +220,13 @@ class Window(NSObject):
         return made
 
     @objc.python_method
-    def open(self, state=''):
-        """`state` says why it opened by itself."""
+    def open(self, state='', tab=0):
+        """`state` says why it opened by itself, `tab` is where that can be changed."""
         if not self.window.isVisible():
             self.window.center()
         self.names = {agent: names for agent, names in self.names.items() if names}  # ask again those that did not answer
-        if state:
-            self.tabs.setSelectedTabViewItemIndex_(0)
+        if state or tab:
+            self.tabs.setSelectedTabViewItemIndex_(tab)
         self.moved.setStringValue_('')
         self.window.setLevel_(NSFloatingWindowLevel)
         self.window.orderFrontRegardless()
@@ -256,13 +261,13 @@ class Window(NSObject):
                 menu.lastItem().setRepresentedObject_(one)
                 if one == chosen:
                     menu.selectItem_(menu.lastItem())
-        self.key.setPlaceholderString_('Saved in your Keychain' if settings.key(name) else
+        self.key.setPlaceholderString_('Saved in your Keychain' if settings.has(name) else
                                        'Set outside of the app' if terra.setting(name) else f'Paste your {settings.COMPANY[name]} key')
         signed = login.who()
         self.who.setStringValue_('Continue in the browser' if self.signing else signed or 'Not signed in')
         self.sign.setTitle_('Sign Out' if signed else 'Sign In…')
         self.sign.setEnabled_(not self.signing)
-        self.saved = bool(settings.key(name))
+        self.saved = bool(settings.has(name))
         self.controlTextDidChange_(None)
         if state is not None:
             self.state.setStringValue_(state)
@@ -342,7 +347,7 @@ class Window(NSObject):
 
     def store_(self, sender):
         name, value = settings.MODELS[settings.load()['model']][1], self.key.stringValue().strip()
-        if self.checking or not value and not settings.key(name):
+        if self.checking or not value and not settings.has(name):
             return
         if not value:
             return self.forget(name)

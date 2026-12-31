@@ -6,18 +6,19 @@ import math
 import os
 import signal
 import subprocess
+import sys
 from pathlib import Path
 
 import objc
 import Quartz
 from AppKit import (NSApplication, NSAttributedString, NSBezierPath, NSButton, NSColor, NSEvent, NSFont, NSFontAttributeName,
-                    NSForegroundColorAttributeName, NSImage, NSMenu, NSMenuItem, NSPanel, NSScreen, NSFloatingWindowLevel,
+                    NSForegroundColorAttributeName, NSImage, NSMenu, NSMenuItem, NSPanel, NSRunningApplication, NSScreen, NSFloatingWindowLevel,
                     NSStatusBar, NSTextAlignmentCenter, NSTextField, NSTimer, NSView, NSVisualEffectView, NSWorkspace)
 from Foundation import NSDistributedNotificationCenter, NSObject, NSUserDefaults
 
 from . import settings
 from .ink import Ink
-from .window import Window
+from .window import Window, forbidden
 
 WIDTH, HEIGHT = 240, 36
 FLOWER = 32          # size of what turns below the field
@@ -206,6 +207,7 @@ class Bar(NSObject):
         self.panel.setBackgroundColor_(NSColor.clearColor())
         self.panel.setHasShadow_(False)  # it would draw a hard dark line around the glass
         self.panel.setHidesOnDeactivate_(False)
+        self.panel.setAnimationBehavior_(3)  # grows a little as it comes and blurs as it goes, as windows of macOS do
 
         self.last = Panel.alloc().initWithContentRect_styleMask_backing_defer_(((0, 0), (1, 1)), 128, 2, False)
         self.last.setAlphaValue_(0)
@@ -413,6 +415,9 @@ class Bar(NSObject):
         why = self.missing()
         if why:
             self.window.open(why)
+        elif forbidden():
+            why = 'Not allowed'  # as it says there
+            self.window.open(tab=1)
         return why
 
     @objc.python_method
@@ -434,6 +439,20 @@ class Bar(NSObject):
         self.panel.yielding = True
         self.last.orderOut_(None)
         self.panel.yielding = False
+        self.step_back()
+
+    @objc.python_method
+    def step_back(self):
+        """A press on its icon in the Dock made this the active app. The one before comes to the front again."""
+        app = NSApplication.sharedApplication()
+        if app.isActive() and self.before:
+            app.yieldActivationToApplication_(self.before)
+            self.before.activateFromApplication_options_(NSRunningApplication.currentApplication(), 0)
+
+    def front_(self, note):
+        front = NSWorkspace.sharedWorkspace().frontmostApplication()
+        if front and front.processIdentifier() != os.getpid():
+            self.before = front
 
     @objc.python_method
     def tell(self, **words):
@@ -550,6 +569,22 @@ class Bar(NSObject):
         self.leaving = True
         self.stop()
 
+    def applicationShouldTerminate_(self, app):
+        """The Dock and macOS quit it without `leave`."""
+        if self.work:
+            self.leave()
+        return not self.work
+
+    def applicationShouldHandleReopen_hasVisibleWindows_(self, app, some):
+        """Its icon in the Dock was pressed: the field goes away, or comes back. The work goes on."""
+        if self.panel.isVisible():
+            self.panel.orderOut_(None)
+            self.step_back()
+        else:
+            self.panel.makeKeyAndOrderFront_(None)
+            self.panel.makeFirstResponder_(self.field)
+        return False
+
     def another_(self, note):
         """Two fields would lie exactly on top of each other, so the newest one stays."""
         if note.object() != str(os.getpid()):
@@ -574,8 +609,12 @@ def run(command, records, missing, first=False, fixed=None):
     sessions. `missing` says what has to be set before that can start. `first` opens the settings at once. `fixed`
     is what the options of this start chose in place of the settings."""
     app = NSApplication.sharedApplication()
-    app.setActivationPolicy_(1)  # no Dock icon
+    app.setActivationPolicy_(0 if getattr(sys, 'frozen', False) else 1)  # in the Dock as an app only, else it would be Python's icon
     bar = Bar.alloc().init()
+    app.setDelegate_(bar)
+    bar.before = None  # the app the user was in
+    bar.front_(None)
+    NSWorkspace.sharedWorkspace().notificationCenter().addObserver_selector_name_object_(bar, 'front:', 'NSWorkspaceDidActivateApplicationNotification', None)
     app.setMainMenu_(menu(bar))
     bar.command = command
     bar.ink = None  # what the model wrote and drew over the screen

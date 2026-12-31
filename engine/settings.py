@@ -96,6 +96,8 @@ def missing(saved=None):
     if saved['mode'] == 'plan':
         return '' if login.who() else 'Sign in with ChatGPT first.'
     name = MODELS[saved['model']][1]
+    if has(name):
+        return ''
     try:
         (terra if name == 'OPENAI_API_KEY' else claude).api_key()
         return ''
@@ -113,6 +115,12 @@ def key(name):
     sec, item = entry(name)
     status, data = sec.SecItemCopyMatching({**item, sec.kSecReturnData: True}, None)
     return bytes(data).decode() if status == 0 else None
+
+
+def has(name):
+    """Whether the Keychain has it. Reading the key itself makes macOS ask for a password in each new build of the app."""
+    sec, item = entry(name)
+    return sec.SecItemCopyMatching({**item, sec.kSecReturnAttributes: True}, None)[0] == 0
 
 
 def keep(name, value):

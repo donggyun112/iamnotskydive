@@ -16,7 +16,8 @@ class Settings(unittest.TestCase):
         self.folder = Path(folder.name)
         self.keys = {}
         for patch in (mock.patch.object(settings, 'FILE', self.folder/'settings.json'), mock.patch.object(login, 'FILE', self.folder/'chatgpt.json'),
-                      mock.patch.object(terra, 'kept', self.keys.get), mock.patch.dict('os.environ', clear=True)):
+                      mock.patch.object(terra, 'kept', self.keys.get), mock.patch.object(settings, 'has', self.keys.__contains__),
+                      mock.patch.dict('os.environ', clear=True)):
             patch.start()
             self.addCleanup(patch.stop)
 
