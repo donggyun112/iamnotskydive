@@ -280,6 +280,7 @@ class Desktop:
         self.modifiers = 0
         self.held = None      # the window a button went down in gets the whole drag
         self.typing = None    # the window that was pressed last gets the keys
+        self.switched = False  # another app came forward since, which may have taken the selection from that window
         self.soon = None      # a button that went down in a browser and may still be a click
         self.borrowed = None  # the button the user's pointer holds, where it was and which window was in front
         self.pressed = None, (0, 0), 0, 1  # the last press: button, place, time and which in a row it was
@@ -464,7 +465,8 @@ class Desktop:
         if phase == PRESS:
             self.acted = time.monotonic()
             self.inner[window] = inside(window)
-            if window != self.typing:
+            if window != self.typing or self.switched:
+                self.switched = False  # before, as it may happen again meanwhile
                 self.select(window)
             self.typing = self.held = window
             self.count(button)
@@ -482,6 +484,7 @@ class Desktop:
         """An app that opens takes the keyboard. This gives it back to the app the user works in, and leaves the new one
         on top, where the user and the model see it. The user's own click or Command key may switch apps."""
         self.home, user = self.cua.cua_front_app(), -1
+        last = self.home
         fresh = None  # the app that came forward, until its window is on top
         while not self.closed.wait(.01):
             now = time.monotonic()
@@ -492,6 +495,8 @@ class Desktop:
             if now > self.posted+.1 and Quartz.CGEventSourceFlagsState(1) & Quartz.kCGEventFlagMaskCommand:
                 user = now
             front = self.cua.cua_front_app()
+            if front and front != last:
+                last, self.switched = front, True
             if not front or self.borrowed or self.soon is not None:
                 continue
             if user > now-1 or now > self.acted+START_S:

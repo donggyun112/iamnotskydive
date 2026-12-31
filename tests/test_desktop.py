@@ -38,7 +38,7 @@ class Clicks(unittest.TestCase):
             sent.clear()
             library = SimpleNamespace(cua_select=lambda *_: selected, cua_wake=lambda *_: woken, cua_clicks=lambda *_: None,
                                       cua_pointer=lambda session, phase, *_: sent.append(phase) or 0)
-            mac = SimpleNamespace(cua=library, typing=(8, 9), held=None, inner={}, at=(50, 50), modifiers=0, pressed=(None, (0, 0), 0, 1),
+            mac = SimpleNamespace(cua=library, typing=(8, 9), switched=False, held=None, inner={}, at=(50, 50), modifiers=0, pressed=(None, (0, 0), 0, 1),
                                   target=lambda: (window, .5, .5), session=lambda window: 1, count=lambda button: None,
                                   did=lambda code: None)
             mac.select = lambda window: desktop.Desktop.select(mac, window)
@@ -53,6 +53,28 @@ class Clicks(unittest.TestCase):
             self.assertEqual(press(True, True), (window, [desktop.PRESS, desktop.RELEASE]))
             self.assertEqual(press(False, True), (None, []))  # nor do keys go to the window before
             self.assertEqual(press(True, False), (None, []))
+
+    def test_a_window_is_selected_again_after_another_app_came_forward(self):
+        from engine import desktop
+        window, chosen, fronts = (1, 2), [], iter((7, 7, 7))  # the user goes to the window's app and back
+        mac = SimpleNamespace(cua=SimpleNamespace(cua_front_app=lambda: next(fronts), cua_clicks=lambda *_: None, cua_pointer=lambda *_: 0),
+                              typing=window, switched=False, held=None, inner={}, modifiers=0, pressed=(None, (0, 0), 0, 1),
+                              posted=0, acted=-100, borrowed=None, soon=None, target=lambda: (window, .5, .5),
+                              session=lambda window: 1, count=lambda button: None, did=lambda code: None, select=chosen.append)
+        mac.closed = SimpleNamespace(wait=lambda _: next(ends))
+        with (patch.object(desktop, 'inside', side_effect=lambda window: window), patch.object(desktop, 'Quartz') as quartz):
+            quartz.CGEventSourceSecondsSinceLastEventType.return_value = 1000
+            quartz.CGEventSourceFlagsState.return_value = 0
+            ends = iter((False, False, True))
+            desktop.Desktop.keep(mac)
+            desktop.Desktop.point(mac, desktop.PRESS)
+            self.assertEqual(chosen, [])
+            ends = iter((False, False, True))
+            fronts = iter((7, 1, 7))
+            desktop.Desktop.keep(mac)
+            for _ in range(2):
+                desktop.Desktop.point(mac, desktop.PRESS)
+        self.assertEqual(chosen, [window])  # once, not with every press
 
     def test_an_app_that_floats_above_the_menus_is_not_the_system(self):
         from engine import desktop
