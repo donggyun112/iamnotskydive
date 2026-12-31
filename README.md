@@ -74,6 +74,8 @@ Add `--agent claude` or `--agent codex` to let Claude Code or Codex do the work 
 
 On the Mac, `launch_mac.py --chatgpt` uses your ChatGPT plan instead of an API key. The browser asks you to sign in the first time. `python -m engine.login out` signs you out. The sign-in is kept in `~/Library/Application Support/I Am Not Skydive/`.
 
+To use Claude through its API, put `ANTHROPIC_API_KEY` in `.env` and name the model: `launch_mac.py --model claude-opus-5-6`.
+
 Voice needs macOS 26. Your Mac turns the speech into text itself, and only the text is sent to the model. The agent hears everyone near the microphone, and videos too.
 
 Allow Screen Recording, Accessibility and, for voice, the microphone for your terminal when macOS asks. Everything visible on the screen is sent to the model and saved in `runs/`. The agent can click and type in any app it sees, including a terminal. It borrows your own pointer for the Dock, the menu bar, the desktop and drags inside browsers.

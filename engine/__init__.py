@@ -7,6 +7,7 @@ pace.py          how often to ask, from how much the screen moves by itself
 conversation.py  what a request says and how it stays within its size
 terra.py         the open connections to the model
 login.py         sign in with ChatGPT, for those
+claude.py        the Claude API in its place
 agents.py        Claude Code or Codex in its place
 requests.py      asks, and hands over each command while the reply still arrives
 commands.py      the command lines the model may write
@@ -19,6 +20,7 @@ viewer.py        shows the task in a window of its own
 import asyncio
 
 from .agents import AGENTS, Turns
+from .claude import Claude
 from .conversation import Conversation
 from .requests import Requests
 from .session import SPOKEN, Session, letters
@@ -72,13 +74,13 @@ async def run(page, goal, out, viewer=None, words=None, named=None, agent=None, 
     """Work on the goal until the model says it is done. Everything that happened is written to the folder `out`.
     `words` is a queue of what the user adds meanwhile, Words when a microphone is among it. Without a goal, the goal is what
     that hears. `named` is called with each step of the plan it comes to. `agent` is 'claude' or 'codex' to let that do it,
-    with `model` if given. `plan` uses the ChatGPT plan of the user who signed in instead of an API key.
+    with `model` if given. Without an agent, `model` is a Claude model to use with an API key. `plan` uses the ChatGPT plan of the user who signed in instead of an API key.
 
     Returns 'done', 'blocked' when the model gets nowhere, or 'quiet' when what was heard asked for nothing. An error of the page or the service is raised after the inputs were released and the records written."""
     spoken, goal = goal is None, goal or SPOKEN
     s = Session(page, goal, out, spoken)
     conversation = Conversation(out, goal, named, ink=bool(getattr(page, 'ink', None)))
-    terra = AGENTS[agent](s.out, conversation.system['content'], model) if agent else Terra(plan)
+    terra = AGENTS[agent](s.out, conversation.system['content'], model) if agent else Claude(model) if model else Terra(plan)
     page.on('download', s.download)
     page.on('filechooser', lambda chooser: chooser.set_files([]))  # no file of the user's ever reaches the page
     terra.plans = not spoken  # nobody would wait that long for the first word

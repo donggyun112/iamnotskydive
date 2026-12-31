@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 import engine
-from engine import agents, bar, login
+from engine import agents, bar, claude, login
 from engine.desktop import Desktop
 
 ROOT = Path(__file__).resolve().parent
@@ -102,16 +102,20 @@ def main():
     parser.add_argument('goal', nargs='?', help='what to do')
     parser.add_argument('--seconds', type=float, help='stop after this time')
     parser.add_argument('--agent', choices=engine.AGENTS, help='let Claude Code or Codex do it, on its own login')
-    parser.add_argument('--model', help='the model that agent uses')
+    parser.add_argument('--model', help='the model that agent uses. Without --agent, a Claude model to use with ANTHROPIC_API_KEY')
     parser.add_argument('--chatgpt', action='store_true', help='use your ChatGPT plan instead of an API key. The first time, the browser asks you to sign in')
     parser.add_argument('--listen', action='store_true', help=argparse.SUPPRESS)  # the field adds to the request through stdin
     args = parser.parse_args()
-    if args.model and not args.agent:
-        parser.error('--model needs --agent')
+    if (ROOT/'.env').is_file():
+        os.environ.setdefault('DOT_ENV', str(ROOT/'.env'))
     if args.chatgpt and args.agent:
         parser.error('--chatgpt is for the engine itself, --agent has its own login')
-    if args.model and not args.listen and args.model not in (names := asyncio.run(agents.models(args.agent))):  # the field has checked it
-        parser.error(f'{args.agent} has no model {args.model}. It has: '+', '.join(names))
+    if args.chatgpt and args.model:
+        parser.error('--chatgpt has one model only')
+    if args.model and not args.listen:  # the field has checked it
+        names = asyncio.run(agents.models(args.agent) if args.agent else claude.models())
+        if args.model not in names:
+            parser.error(f'{args.agent or "the Claude API"} has no model {args.model}. It has: '+', '.join(names))
     if args.chatgpt and not args.listen:
         try:
             login.token()
@@ -121,8 +125,6 @@ def main():
         limit = ['--seconds', str(args.seconds)] if args.seconds else []
         return bar.run([sys.executable, str(ROOT/'launch_mac.py'), '--listen', *limit, *(['--agent', args.agent] if args.agent else []),
                         *(['--model', args.model] if args.model else []), *(['--chatgpt'] if args.chatgpt else [])])
-    if (ROOT/'.env').is_file():
-        os.environ.setdefault('DOT_ENV', str(ROOT/'.env'))
     try:
         status = asyncio.run(play(args.goal, args.seconds, args.listen, agent=args.agent, model=args.model, plan=args.chatgpt))
     except (KeyboardInterrupt, asyncio.CancelledError):

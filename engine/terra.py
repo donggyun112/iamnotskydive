@@ -22,14 +22,19 @@ THINKING = 180       # the same while the model reasons
 ENDED = ('response.completed', 'response.failed', 'response.incomplete', 'response.cancelled', 'error')
 
 
-def api_key():
-    """OPENAI_API_KEY from the environment, else OPENAI_API_KEY or LLM_API_KEY from the file DOT_ENV names."""
+def setting(*names):
+    """The first of these from the environment, else from the file DOT_ENV names."""
     saved = {}
     if os.getenv('DOT_ENV'):
         for line in Path(os.environ['DOT_ENV']).read_text().splitlines():
             name, _, value = line.partition('=')
             saved[name.strip()] = value.strip().strip('"\'')
-    key = os.getenv('OPENAI_API_KEY') or saved.get('OPENAI_API_KEY') or saved.get('LLM_API_KEY')
+    return next((v for where in (os.environ, saved) for n in names if (v := where.get(n))), None)
+
+
+def api_key():
+    """OPENAI_API_KEY from the environment, else OPENAI_API_KEY or LLM_API_KEY from the file DOT_ENV names."""
+    key = os.getenv('OPENAI_API_KEY') or setting('OPENAI_API_KEY') or setting('LLM_API_KEY')
     if not key or key.startswith('sk-or-'):  # an OpenRouter key is never sent to OpenAI
         raise RuntimeError('an OpenAI key is needed in OPENAI_API_KEY, or in the file DOT_ENV names')
     return key
