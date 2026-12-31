@@ -6,12 +6,12 @@ import threading
 import objc
 import Quartz
 from AppKit import (NSAlert, NSBox, NSButton, NSColor, NSFloatingWindowLevel, NSFont, NSGridView, NSImage, NSPanel, NSPopUpButton,
-                    NSSecureTextField, NSStackView, NSTabViewController, NSTabViewItem, NSTextField, NSTimer, NSView,
+                    NSScrollView, NSSecureTextField, NSStackView, NSTabViewController, NSTabViewItem, NSTextField, NSTimer, NSView,
                     NSViewController, NSWorkspace)
 from Foundation import NSURL, NSFileManager, NSObject
 from PyObjCTools import AppHelper
 
-from . import agents, login, settings, terra
+from . import agents, login, notes, settings, terra
 
 WIDTH, EDGE, PAD = 480, 20, 14  # of the window, around the cards and inside them
 INNER = WIDTH-2*EDGE-2*PAD
@@ -21,6 +21,7 @@ MODES = (('api', 'API key', 'You pay for each request'), ('plan', 'ChatGPT plan'
 PANE = 'x-apple.systempreferences:com.apple.preference.security?Privacy_'
 RIGHTS = (('Screen Recording', 'ScreenCapture'), ('Accessibility', 'Accessibility'), ('Microphone', 'Microphone'))
 OWN = 'Its own default'
+TALL = 320  # as high as the notes get before they scroll
 
 
 def trusted(ask=False):
@@ -77,14 +78,14 @@ def pin(view, to, x, y):
         ours.constraintEqualToAnchor_constant_(theirs, gap).setActive_(True)
 
 
-def line(first, *last):
+def line(first, *last, width=INNER):
     """The first at the left, the others at the right."""
     made = NSStackView.alloc().init()
     made.setAlignment_(12)  # one line of text
     made.addView_inGravity_(first, 1)
     for view in last:
         made.addView_inGravity_(view, 3)
-    return wide(made, INNER)
+    return wide(made, width)
 
 
 def column(views, gap):
@@ -123,6 +124,12 @@ def rows(*lines):
     return card(found, 10)
 
 
+class Top(NSView):
+    """Begins at the top when it scrolls."""
+    def isFlipped(self):
+        return True
+
+
 class Tabs(NSTabViewController):
     def tabView_didSelectTabViewItem_(self, tabs, item):
         objc.super(Tabs, self).tabView_didSelectTabViewItem_(tabs, item)
@@ -156,6 +163,14 @@ class Window(NSObject):
         self.who.widthAnchor().constraintLessThanOrEqualToConstant_(WIDE-80).setActive_(True)
         self.sign = self.button('Sign In…', 'sign:')
         self.clear = self.button('Move to Trash…', 'clear:')
+        self.list = NSScrollView.alloc().init()
+        self.list.setDrawsBackground_(False)
+        self.list.setHasVerticalScroller_(True)
+        self.list.setAutohidesScrollers_(True)
+        wide(self.list, WIDTH-2*EDGE)
+        self.high = self.list.heightAnchor().constraintEqualToConstant_(0)
+        self.high.setActive_(True)
+        self.about, self.wipe, self.lines = wide(label('', True), WIDTH-2*EDGE-110), self.button('Delete All…', 'wipe:'), []
         self.rights = [(label(), self.button('Allow…', 'allow:')) for _ in RIGHTS]
         for i, (_, button) in enumerate(self.rights):
             button.setTag_(i)
@@ -183,6 +198,7 @@ class Window(NSObject):
         for name, icon, views in (
                 ('Model', 'cpu', [*self.cards, self.state]),
                 ('Permissions', 'lock.shield', [rows(*(line(label(name), *found) for (name, _), found in zip(RIGHTS, self.rights)))]),
+                ('Memory', 'book.closed', [self.list, line(self.about, self.wipe, width=WIDTH-2*EDGE)]),
                 ('Records', 'folder', [rows(line(self.kept, self.button('Show', 'show:'), self.clear)), self.moved])):
             root, stack = NSView.alloc().init(), column(views, 10)
             root.addSubview_(stack)
@@ -234,6 +250,7 @@ class Window(NSObject):
         self.window.makeFirstResponder_(None)
         self.fill(state)
         self.count()
+        self.recall()
 
     def windowWillClose_(self, note):
         AppHelper.callAfter(self.closed)
@@ -409,6 +426,49 @@ class Window(NSObject):
             self.kept.setStringValue_(f'{sessions(self.found)}, {size(whole)}' if self.found else 'No sessions yet')
             self.look_(None)
         self.beside(lambda: settings.records(self.folder), then)
+
+    @objc.python_method
+    def recall(self, gone=()):
+        """Show the notes, without the lines that are gone."""
+        path = notes.notebook(self.folder/'mac-00000000-000000')
+
+        def work():
+            if gone:
+                notes.forget(path, gone)
+            return notes.lines(path)
+
+        def then(found, error):
+            self.lines, views = found or [], []
+            for i, (_, text) in enumerate(self.lines):
+                words = NSTextField.wrappingLabelWithString_(text)
+                words.setPreferredMaxLayoutWidth_(INNER-40)
+                button = NSButton.buttonWithImage_target_action_(
+                    NSImage.imageWithSystemSymbolName_accessibilityDescription_('trash', f'Delete: {text}'), self, 'drop:')
+                button.setBordered_(False)
+                button.setToolTip_('Delete')
+                button.setTag_(i)
+                views.append(line(wide(words, INNER-40), button))
+            box = rows(*views) if views else rows(label('The notes could not be read' if error else 'Nothing remembered yet', True))
+            inside = Top.alloc().init()
+            inside.addSubview_(box)
+            pin(box, inside, 0, 0)
+            wide(inside, WIDTH-2*EDGE)
+            self.list.setDocumentView_(inside)
+            inside.setTranslatesAutoresizingMaskIntoConstraints_(False)
+            inside.layoutSubtreeIfNeeded()
+            self.high.setConstant_(min(TALL, inside.fittingSize().height))
+            self.about.setStringValue_('Written by the AI and shown to it in later tasks.' if views else
+                                       'Tell the AI what to remember, such as “I like aisle seats”.')
+            self.wipe.setHidden_(not views)
+            self.fit()
+        self.beside(work, then)
+
+    def drop_(self, sender):
+        self.recall([self.lines[sender.tag()]])
+
+    def wipe_(self, sender):
+        if self.sure('Delete everything the AI remembers?', 'Later tasks start without it. This cannot be undone.', 'Delete All'):
+            self.recall(self.lines)
 
     def show_(self, sender):
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)

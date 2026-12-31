@@ -38,6 +38,30 @@ def remembered(folder):
     return {k: v for k, v in dict(text=body, other_notes=others).items() if v} or None
 
 
+def lines(path):
+    """Every line of every note with the name of its note, the one all tasks are shown first."""
+    if not path.exists():
+        return []
+    with closing(sqlite3.connect(path, timeout=2)) as db:
+        rows = db.execute('SELECT name, body FROM notes ORDER BY name!=?, name', (MAIN,)).fetchall()
+    return [(name, line) for name, body in rows for line in body.splitlines() if line.strip()]
+
+
+def forget(path, gone):
+    """Removes these lines, and a note with its last one. What a task added meanwhile stays."""
+    with closing(sqlite3.connect(path, timeout=2)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        for name, line in gone:
+            row = db.execute('SELECT body FROM notes WHERE name=?', (name,)).fetchone()
+            left = row[0].splitlines() if row else []
+            if line in left:
+                left.remove(line)
+            if any(x.strip() for x in left):
+                db.execute('UPDATE notes SET body=? WHERE name=?', ('\n'.join(left), name))
+            else:
+                db.execute('DELETE FROM notes WHERE name=?', (name,))
+
+
 def sessions(folder):
     """The finished and broken off sessions before this one, by number. session1 is the oldest."""
     kind = re.fullmatch(SESSION, folder.name)

@@ -12,7 +12,7 @@ from unittest import mock
 import engine
 from engine.commands import Lines
 from engine.conversation import Conversation, tokens
-from engine.notes import look_up, remembered
+from engine.notes import forget, lines, look_up, remembered
 from engine.session import Session
 from engine.summary import summarize
 from tests.fakes import Page, Terra, frame, jpg, reply, session
@@ -104,6 +104,21 @@ class Earlier(unittest.TestCase):
         self.assertEqual(again[-1], noted)
         self.assertEqual(oct((self.runs/'memory-mac.sqlite3').stat().st_mode)[-3:], '600')
         self.assertIsNone(remembered(self.runs/'pong-20260105-000000'))  # another kind
+
+    def test_the_user_can_remove_a_line(self):
+        path = self.runs/'memory-mac.sqlite3'
+        self.assertEqual(lines(path), [])
+        self.look('memo write apps The wiki needs Chrome.')
+        self.look('memo write memory Likes aisle seats.')
+        self.look('memo append memory Speaks Korean.')
+        found = lines(path)
+        self.assertEqual(found, [('memory', 'Likes aisle seats.'), ('memory', 'Speaks Korean.'), ('apps', 'The wiki needs Chrome.')])
+        forget(path, [found[0]])
+        self.assertEqual(lines(path), found[1:])
+        self.look('memo append memory Lives in Seoul.')  # after the window had read them
+        forget(path, found[1:])
+        self.assertEqual(lines(path), [('memory', 'Lives in Seoul.')])
+        self.assertEqual(self.look('memo list')['names'], ['memory'])
 
     def test_the_sessions_before_this_one(self):
         self.assertEqual(self.look('history windows')['sessions'], [
