@@ -281,6 +281,7 @@ class Desktop:
         self.held = None      # the window a button went down in gets the whole drag
         self.typing = None    # the window that was pressed last gets the keys
         self.switched = False  # another app came forward since, which may have taken the selection from that window
+        self.unheard = False   # the same for keys, which need less than a press to get it back
         self.soon = None      # a button that went down in a browser and may still be a click
         self.borrowed = None  # the button the user's pointer holds, where it was and which window was in front
         self.pressed = None, (0, 0), 0, 1  # the last press: button, place, time and which in a row it was
@@ -449,9 +450,9 @@ class Desktop:
         if not done:
             raise Error('the window could not be selected, so it was not pressed')
 
-    def point(self, phase, button=0):
+    def point(self, phase, button=0, target=None):
         try:
-            window, x, y = self.target()
+            window, x, y = target or self.target()
         except Error:
             if phase == MOVE and not self.held:
                 return  # nothing there to notice it
@@ -466,7 +467,7 @@ class Desktop:
             self.acted = time.monotonic()
             self.inner[window] = inside(window)
             if window != self.typing or self.switched:
-                self.switched = False  # before, as it may happen again meanwhile
+                self.switched = self.unheard = False  # before, as it may happen again meanwhile
                 self.select(window)
             self.typing = self.held = window
             self.count(button)
@@ -496,7 +497,7 @@ class Desktop:
                 user = now
             front = self.cua.cua_front_app()
             if front and front != last:
-                last, self.switched = front, True
+                last, self.switched, self.unheard = front, True, True
             if not front or self.borrowed or self.soon is not None:
                 continue
             if user > now-1 or now > self.acted+START_S:
@@ -651,6 +652,7 @@ class Desktop:
     async def keys(self):
         if self.typing and not visible(lambda w: w['kCGWindowNumber'] == self.typing[1]):
             self.typing = None  # closed, and the keys must not reach another window
+        await self.listen()
         end = time.monotonic()+1
         while not self.typing and not (window := spotlight()) and time.monotonic() < end:
             await asyncio.sleep(.02)  # it takes a moment to open, from the keyboard, the menu bar or the Dock
@@ -658,6 +660,14 @@ class Desktop:
         if not self.typing:
             raise Error('click a window before typing')
         return self.session(self.typing)
+
+    async def listen(self):
+        """Selects the window again for the keys, without the empty click of a press, which could end a selection of text."""
+        if self.unheard and self.typing and self.cua.cua_front_app() != self.typing[0] and not is_system(self.typing):
+            self.unheard = False  # before, as it may happen again meanwhile
+            if not await asyncio.to_thread(self.cua.cua_select, *self.typing):
+                self.unheard = True
+                raise Error('the window could not be selected, so nothing was typed')
 
     async def key(self, name, down, modifiers=0):
         self.acted = time.monotonic()
@@ -674,13 +684,14 @@ class Desktop:
     async def type(self, text):
         session, start = await self.keys(), time.monotonic()
         for i, letter in enumerate(text, 1):  # one key each, an app without a text field reads only the first of several
+            await self.listen()  # the user may go to another app in the middle of it
             self.did(self.cua.cua_text(session, letter.encode()))
             await asyncio.sleep(start+i*min(LETTER_S, TEXT_S/len(text))-time.monotonic())  # the user sees it being typed
 
     insert_text = type
 
     async def wheel(self, dx, dy):
-        window, x, y = self.target()
+        target = window, x, y = self.target()  # once, both have to reach the same window
         self.inner[window] = inside(window)
-        self.point(MOVE)  # a window can forget where the pointer is when another app comes forward, and then does not scroll
+        self.point(MOVE, target=target)  # a window can forget where the pointer is when another app comes forward, and then does not scroll
         self.did(self.cua.cua_scroll(self.session(window), x, y, dy, dx))

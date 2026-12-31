@@ -39,7 +39,7 @@ class Clicks(unittest.TestCase):
             sent.clear()
             library = SimpleNamespace(cua_select=lambda *_: selected, cua_wake=lambda *_: woken, cua_clicks=lambda *_: None,
                                       cua_pointer=lambda session, phase, *_: sent.append(phase) or 0)
-            mac = SimpleNamespace(cua=library, typing=(8, 9), switched=False, held=None, inner={}, at=(50, 50), modifiers=0, pressed=(None, (0, 0), 0, 1),
+            mac = SimpleNamespace(cua=library, typing=(8, 9), switched=False, unheard=False, held=None, inner={}, at=(50, 50), modifiers=0, pressed=(None, (0, 0), 0, 1),
                                   target=lambda: (window, .5, .5), session=lambda window: 1, count=lambda button: None,
                                   did=lambda code: None)
             mac.select = lambda window: desktop.Desktop.select(mac, window)
@@ -59,7 +59,7 @@ class Clicks(unittest.TestCase):
         from engine import desktop
         window, chosen, fronts = (1, 2), [], iter((7, 7, 7))  # the user goes to the window's app and back
         mac = SimpleNamespace(cua=SimpleNamespace(cua_front_app=lambda: next(fronts), cua_clicks=lambda *_: None, cua_pointer=lambda *_: 0),
-                              typing=window, switched=False, held=None, inner={}, modifiers=0, pressed=(None, (0, 0), 0, 1),
+                              typing=window, switched=False, unheard=False, held=None, inner={}, modifiers=0, pressed=(None, (0, 0), 0, 1),
                               posted=0, acted=-100, borrowed=None, soon=None, target=lambda: (window, .5, .5),
                               session=lambda window: 1, count=lambda button: None, did=lambda code: None, select=chosen.append)
         mac.closed = SimpleNamespace(wait=lambda _: next(ends))
@@ -77,15 +77,41 @@ class Clicks(unittest.TestCase):
                 desktop.Desktop.point(mac, desktop.PRESS)
         self.assertEqual(chosen, [window])  # once, not with every press
 
+    def test_the_rest_of_a_text_arrives_after_the_user_went_to_another_app(self):
+        from engine import desktop
+        window, sent, front = (1, 2), [], [7]
+
+        def letter(session, text):
+            sent.append(text.decode())
+            mac.unheard = mac.unheard or text == b'b'  # the user goes to another app after this one
+            return 0
+        library = SimpleNamespace(cua_text=letter, cua_select=lambda *_: sent.append('select') or True, cua_front_app=lambda: front[0])
+        mac = SimpleNamespace(cua=library, typing=window, unheard=False, session=lambda window: 1, did=lambda code: None)
+        mac.keys, mac.listen = lambda: desktop.Desktop.keys(mac), lambda: desktop.Desktop.listen(mac)
+        with patch.object(desktop, 'visible', return_value=True), patch.object(desktop, 'is_system', return_value=False):
+            asyncio.run(desktop.Desktop.type(mac, 'abcd'))
+            self.assertEqual(sent, ['a', 'b', 'select', 'c', 'd'])
+            sent.clear()
+            front[0] = window[0]  # the user is in that app, whose windows are left as they are
+            asyncio.run(desktop.Desktop.type(mac, 'bc'))
+            self.assertEqual(sent, ['b', 'c'])
+            front[0], library.cua_select = 7, lambda *_: False
+            with self.assertRaises(desktop.Error):
+                asyncio.run(desktop.Desktop.type(mac, 'd'))
+            self.assertEqual(sent, ['b', 'c'])
+
     def test_a_scroll_tells_the_window_first_where_the_pointer_is(self):
         from engine import desktop
-        window, sent = (1, 2), []
-        mac = SimpleNamespace(cua=SimpleNamespace(cua_scroll=lambda *given: sent.append(('scroll', *given[1:])) or 0), inner={},
-                              target=lambda: (window, .5, .4), session=lambda window: 1, did=lambda code: None,
-                              point=lambda phase: sent.append(phase))
-        with patch.object(desktop, 'inside', side_effect=lambda window: window):
+        sent, under = [], iter((((1, 2), .5, .4), ((3, 4), .1, .1)))  # another window comes under the pointer meanwhile
+        library = SimpleNamespace(cua_scroll=lambda window, *given: sent.append(('scroll', window, *given)) or 0,
+                                  cua_pointer=lambda window, phase, button, modifiers, x, y: sent.append((phase, window, x, y)) or 0)
+        mac = SimpleNamespace(cua=library, inner={}, held=None, modifiers=0, target=lambda: next(under), session=lambda window: window,
+                              did=lambda code: None)
+        mac.point = lambda *given, **named: desktop.Desktop.point(mac, *given, **named)
+        with (patch.object(desktop, 'inside', side_effect=lambda window: window), patch.object(desktop, 'is_system', return_value=False),
+              patch.object(desktop, 'is_browser', return_value=False)):
             asyncio.run(desktop.Desktop.wheel(mac, 0, 300))
-        self.assertEqual(sent, [desktop.MOVE, ('scroll', .5, .4, 300, 0)])
+        self.assertEqual(sent, [(desktop.MOVE, (1, 2), .5, .4), ('scroll', (1, 2), .5, .4, 300, 0)])
 
     def test_an_app_that_floats_above_the_menus_is_not_the_system(self):
         from engine import desktop
