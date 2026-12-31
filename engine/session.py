@@ -131,6 +131,8 @@ class Session:
             if row['status'] == 'queued' and row['action'] not in ('move', 'release') and not held:
                 row['status'] = 'superseded'
                 dropped.setdefault(row['reply'], row)
+            elif row['status'] == 'in flight' and row['action'] == 'click':
+                held = bool(self.held_keys)  # it has the button down only for a moment
             elif row['status'] in ALIVE and row['action'] in ('drag', 'hold', 'release'):
                 held = row['action'] != 'release'
         for number, row in dropped.items():
@@ -443,9 +445,8 @@ class Session:
                 row['status'] = 'superseded'
             try:
                 # All waiting comes first. Meanwhile the user may call the command off, or another screen may come.
-                if row['status'] != 'superseded':
-                    await self.see_first(row)
-                if row['status'] != 'superseded' and (self.outlived(row) or await self.elsewhere(row)):
+                await self.unless_cancelled(row, self.see_first(row))
+                if row['status'] != 'superseded' and (await self.elsewhere(row) or self.outlived(row)):  # that takes a moment too
                     row['status'] = 'superseded'
                 if row['status'] != 'superseded':
                     row.update(status='in flight', start_ms=self.ms())
@@ -454,13 +455,27 @@ class Session:
             except Exception as error:
                 row['status'] = 'unconfirmed '+(str(error).splitlines() or [''])[0][:90]
             row.pop('seen', None)
-            row.pop('admitted_ms')
             row['end_ms'] = self.ms()
             self.finished = row['step']
             self.ended.set()
             self.ended = asyncio.Event()
             self.log('receipt', step=row['step'], status=row['status'], start_ms=row.get('start_ms'))
             self.queue.task_done()
+
+    async def unless_cancelled(self, row, work):
+        """Ends a wait as soon as the user calls the command off, so that the next one can start."""
+        work = asyncio.ensure_future(work)
+        try:
+            while row['status'] != 'superseded' and not work.done():
+                spoke = asyncio.ensure_future(self.spoke.wait())
+                await asyncio.wait({work, spoke}, return_when=asyncio.FIRST_COMPLETED)
+                spoke.cancel()
+        finally:
+            if not work.done():
+                work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
+        if not work.cancelled():
+            work.result()
 
     async def see_first(self, row):
         """What has to be on a capture before this command is sent.
@@ -494,9 +509,8 @@ class Session:
         """A key right after a click waits until the place of the click looks different: a sudoku that had not selected the
         cell yet put the digit into the one selected before. After a shortcut it waits until anything does: a letter that
         came before everything was selected was replaced by the next one. Not all of them show, so not for long."""
-        unseen, self.unseen = self.unseen, None
-        if unseen:
-            before, shows, ended = unseen
+        if self.unseen:
+            before, shows, ended = self.unseen
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout_at(ended+SEEN):
                     while True:
@@ -504,14 +518,15 @@ class Session:
                         if await asyncio.to_thread(shows, before, frame):
                             break
                         await changed.wait()
+        self.unseen = None  # not when it was called off: the next key has to wait as well
 
     def outlived(self, row):
-        """Whether the screen became another one after the first command of the same reply, or while this one waited, so that
-        it would hit whatever is there now. Moves press nothing, and a release always runs."""
+        """Whether the screen became another one since the first command of the same reply was queued, so that this one would
+        hit whatever is there now. Moves press nothing, and a release always runs."""
         if row['action'] in ('move', 'sleep', 'wait', 'release'):
             return False
         first = next((r for r in self.history if r['reply'] == row['reply'] and r['action'] != 'ink'), row)  # that covers a lot itself
-        if self.replaced <= first.get('start_ms', row['admitted_ms']):
+        if self.replaced <= first['admitted_ms']:
             return False
         self.cut_off(row, 'a large part of the screen changed while the commands of this reply ran, so the rest of them were not carried out')
         return True

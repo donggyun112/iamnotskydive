@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import unittest
 from time import monotonic, sleep
+from unittest import mock
 
 import cv2 as cv
 import numpy as np
@@ -113,6 +114,34 @@ class Carrying(unittest.IsolatedAsyncioTestCase):
                 s.replaced = s.ms()
                 frame(s, 2, picture=jpg(660))
             self.assertEqual([h['status'] for h in s.history], ['ACK', 'superseded'], act)
+
+    async def test_another_screen_during_the_comparison_ends_a_click(self):
+        s = session()
+        frame(s)
+        r = reply(s)
+        loop = asyncio.get_running_loop()
+
+        def compare(*_):
+            loop.call_soon_threadsafe(lambda: setattr(s, 'replaced', s.ms()+1))
+            sleep(.02)
+            return False
+        with mock.patch('engine.session.jumped', compare):
+            async with working(s):
+                s.admit(r, CLICK)
+        self.assertEqual([h['status'] for h in s.history], ['superseded'])
+
+    async def test_another_screen_before_the_first_move_starts_ends_the_rest(self):
+        s = session()
+        frame(s)
+        r = reply(s)
+        for act in (move(10), dict(action='key', value='Enter')):
+            s.admit(r, act)
+        await asyncio.sleep(.005)
+        s.replaced = s.ms()
+        await asyncio.sleep(.005)
+        async with working(s):
+            pass
+        self.assertEqual([h['status'] for h in s.history], ['ACK', 'superseded'])
 
     async def test_a_click_behind_one_that_opened_another_screen_is_not_sent(self):
         s = session()
@@ -417,6 +446,54 @@ class Carrying(unittest.IsolatedAsyncioTestCase):
         async with working(s):
             s.admit(after, CLICK)
         self.assertEqual(s.history[-1]['status'], 'ACK')
+
+    async def test_a_click_under_way_does_not_keep_what_follows_it_when_the_user_speaks(self):
+        s = session()
+        s.page.slow = .02
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            for act in (CLICK, dict(action='key', value='Enter')):
+                s.admit(r, act)
+            while not s.held_buttons:
+                await asyncio.sleep(.001)
+            s.hear('Stop')
+        self.assertEqual([h['status'] for h in s.history], ['ACK', 'superseded'])
+        self.assertEqual([d[0] for d in s.page.done], ['down', 'up'])
+
+    async def test_a_shortcut_with_a_click_ends_when_the_user_speaks(self):
+        s = session()
+        s.page.slow = .02
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            for act in (dict(action='hold', value='Shift'), CLICK, RELEASE, dict(action='key', value='Enter')):
+                s.admit(r, act)
+            while not s.held_buttons:
+                await asyncio.sleep(.001)
+            s.hear('Stop')
+        self.assertEqual(([h['status'] for h in s.history], s.held_keys), (['ACK', 'ACK', 'ACK', 'superseded'], []))
+
+    async def test_what_is_called_off_does_not_hold_up_the_next_command(self):
+        s = session()
+        frame(s)
+        r = reply(s)
+        async with working(s):
+            for act in (CLICK, dict(action='text', value='TEST')):
+                s.admit(r, act)
+            await carried(s, 1)
+            await asyncio.sleep(.02)
+            s.hear('Stop')
+            s.owner = None
+            after, at = reply(s, 2, frame(s, 2)), s.ms()
+            s.admit(after, move(300))
+            await carried(s, 3)
+            self.assertLess(s.history[2]['start_ms']-at, 50)
+            s.admit(after, dict(action='key', value='5'))
+            await asyncio.sleep(.05)
+            self.assertEqual(s.finished, 3)  # the click still has to show before a key
+            frame(s, 3, picture=jpg(660))
+        self.assertEqual([h['status'] for h in s.history], ['ACK', 'superseded', 'ACK', 'ACK'])
 
     async def test_a_drag_under_way_ends_where_it_was_going_when_the_user_speaks(self):
         s = session()
