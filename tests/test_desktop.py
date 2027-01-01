@@ -60,7 +60,7 @@ class Clicks(unittest.TestCase):
         window, chosen, fronts = (1, 2), [], iter((7, 7, 7))  # the user goes to the window's app and back
         mac = SimpleNamespace(cua=SimpleNamespace(cua_front_app=lambda: next(fronts), cua_clicks=lambda *_: None, cua_pointer=lambda *_: 0),
                               typing=window, switched=False, unheard=False, held=None, inner={}, modifiers=0, pressed=(None, (0, 0), 0, 1),
-                              posted=0, acted=-100, borrowed=None, soon=None, target=lambda: (window, .5, .5),
+                              posted=0, acted=-100, borrowed=None, lifting=False, soon=None, target=lambda: (window, .5, .5),
                               session=lambda window: 1, count=lambda button: None, did=lambda code: None, select=chosen.append)
         mac.closed = SimpleNamespace(wait=lambda _: next(ends))
         with (patch.object(desktop, 'inside', side_effect=lambda window: window), patch.object(desktop, 'Quartz') as quartz):
@@ -106,7 +106,7 @@ class Clicks(unittest.TestCase):
         windows = [dict(kCGWindowOwnerPID=8, kCGWindowNumber=6, kCGWindowLayer=0), dict(kCGWindowOwnerPID=9, kCGWindowNumber=7, kCGWindowLayer=0)]
         fronts, back, ends = iter(()), [], iter(())
         mac = SimpleNamespace(cua=SimpleNamespace(cua_front_app=lambda: next(fronts)), switched=False, unheard=False, posted=0, acted=10**9,
-                              borrowed=None, soon=None, hand_back=back.append, closed=SimpleNamespace(wait=lambda _: next(ends)))
+                              borrowed=None, lifting=False, soon=None, hand_back=back.append, closed=SimpleNamespace(wait=lambda _: next(ends)))
         with patch.object(desktop, 'Quartz') as quartz:
             quartz.CGEventSourceSecondsSinceLastEventType.return_value = 10**9
             quartz.CGEventSourceFlagsState.return_value = 0
@@ -117,6 +117,23 @@ class Clicks(unittest.TestCase):
                 fronts, ends = iter((first, 9)), iter((False, True))
                 desktop.Desktop.keep(mac)
                 self.assertEqual((mac.home, back), (home, given))
+
+    def test_only_a_window_that_another_app_covers_is_put_on_top(self):
+        from engine import desktop
+
+        def w(pid, number, x, width, layer=0):
+            return dict(kCGWindowOwnerPID=pid, kCGWindowNumber=number, kCGWindowLayer=layer, kCGWindowBounds=dict(X=x, Y=0, Width=width, Height=100))
+        for above, want in (([w(8, 1, 0, 60)], True), ([w(8, 1, 0, 50)], False), ([w(9, 1, 0, 60)], False), ([w(8, 1, 0, 60, 3)], False), ([], False)):
+            with patch.object(desktop, 'Quartz') as quartz:
+                quartz.CGWindowListCopyWindowInfo.return_value = above+[w(9, 2, 50, 100), w(8, 3, 0, 200)]
+                self.assertEqual(desktop.covered((9, 2)), want, above)
+        calls = []
+        mac = SimpleNamespace(home=8, lifting=False, hand_back=lambda window: calls.append(('back', window)), cua=SimpleNamespace(
+            cua_keyboard=lambda *window: calls.append(('keyboard', window)), cua_raise=lambda *window: calls.append(('top', window, mac.lifting))))
+        with patch.object(desktop, 'window_of', return_value=(8, 3)), patch.object(desktop, 'front_window', return_value=(9, 2)):
+            desktop.Desktop.lift(mac, (9, 2))
+        self.assertEqual(calls, [('keyboard', (9, 2)), ('top', (9, 2), True), ('back', (8, 3))])
+        self.assertFalse(mac.lifting)
 
     def test_a_scroll_tells_the_window_first_where_the_pointer_is(self):
         from engine import desktop

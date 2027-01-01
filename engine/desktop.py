@@ -217,6 +217,19 @@ def front_window():
     return visible(lambda w: w['kCGWindowLayer'] == 0)
 
 
+def covered(window):
+    """Whether a window of another app lies over a part of it."""
+    above = []
+    for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements, 0):
+        box = w['kCGWindowBounds']
+        left, top, right, bottom = box['X'], box['Y'], box['X']+box['Width'], box['Y']+box['Height']
+        if w['kCGWindowNumber'] == window[1]:
+            return w['kCGWindowLayer'] == 0 and any(left < r and l < right and top < b and t < bottom for l, t, r, b in above)
+        if w['kCGWindowLayer'] == 0 and w['kCGWindowOwnerPID'] != window[0] and w.get('kCGWindowAlpha', 1):
+            above.append((left, top, right, bottom))
+    return False
+
+
 def spotlight():
     return visible(lambda w: w['kCGWindowOwnerName'] in ('Spotlight', 'Siri') and w['kCGWindowBounds']['Width'] > 300)
 
@@ -282,6 +295,7 @@ class Desktop:
         self.typing = None    # the window that was pressed last gets the keys
         self.switched = False  # another app came forward since, which may have taken the selection from that window
         self.unheard = False   # the same for keys, which need less than a press to get it back
+        self.lifting = False   # a window is on its way to the top, which brings its app forward for that moment
         self.soon = None      # a button that went down in a browser and may still be a click
         self.borrowed = None  # the button the user's pointer holds, where it was and which window was in front
         self.pressed = None, (0, 0), 0, 1  # the last press: button, place, time and which in a row it was
@@ -499,7 +513,7 @@ class Desktop:
             front = self.cua.cua_front_app()
             if front and front != last:
                 last, self.switched, self.unheard = front, True, True
-            if not front or self.borrowed or self.soon is not None:
+            if not front or self.borrowed or self.lifting or self.soon is not None:
                 continue
             if user > now-1 or now > self.acted+START_S or front in OURS or self.home in OURS:
                 self.home, fresh = front, None
@@ -512,14 +526,22 @@ class Desktop:
                     self.home = front
             elif fresh and (window := window_of(fresh)):
                 # An app takes the keyboard before its window opens, and without it the window opens behind the user's.
-                # macOS puts a window on top only while its app is in front, so it is in front for that moment.
-                fresh, home = None, window_of(self.home)
-                if front_window() != window and home:
-                    self.cua.cua_keyboard(*window)
-                    self.cua.cua_raise(*window)
-                    while front_window() != window and time.monotonic() < now+.15:
-                        time.sleep(.003)
-                    self.hand_back(home)
+                fresh = None
+                if front_window() != window and window_of(self.home):
+                    self.lift(window)
+
+    def lift(self, window):
+        """Puts a window on top. macOS does that only while its app is in front, so it is in front for that moment."""
+        self.lifting, home, end = True, window_of(self.home), time.monotonic()+.15
+        try:
+            self.cua.cua_keyboard(*window)
+            self.cua.cua_raise(*window)
+            while front_window() != window and time.monotonic() < end:
+                time.sleep(.003)
+            if home:
+                self.hand_back(home)
+        finally:
+            self.lifting = False
 
     def post(self, kind, button):
         self.posted = self.acted = time.monotonic()
@@ -591,6 +613,9 @@ class Desktop:
         clear = self.unnoticed(window)
         if clear and self.borrow_over(clear, button):
             return
+        if not is_system(window) and covered(window):
+            self.lift(window)  # as a person's press does, or the rest of it could not be reached
+            self.switched = True
         if is_system(window):
             self.soon = button
             self.borrow()
