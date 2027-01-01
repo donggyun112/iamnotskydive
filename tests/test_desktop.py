@@ -40,7 +40,7 @@ class Clicks(unittest.TestCase):
             sent.clear()
             library = SimpleNamespace(cua_select=lambda *_: selected, cua_wake=lambda *_: woken, cua_clicks=lambda *_: None,
                                       cua_pointer=lambda session, phase, *_: sent.append(phase) or 0)
-            mac = SimpleNamespace(cua=library, typing=(8, 9), switched=False, unheard=False, held=None, inner={}, at=(50, 50), modifiers=0, pressed=(None, (0, 0), 0, 1),
+            mac = SimpleNamespace(cua=library, typing=(8, 9), switched=False, unheard=False, away=False, held=None, inner={}, at=(50, 50), modifiers=0, pressed=(None, (0, 0), 0, 1),
                                   target=lambda: (window, .5, .5), session=lambda window: 1, count=lambda button: None,
                                   did=lambda code: None)
             mac.select = lambda window: desktop.Desktop.select(mac, window)
@@ -60,13 +60,13 @@ class Clicks(unittest.TestCase):
         from engine import desktop
         window, chosen, fronts = (1, 2), [], iter((7, 7, 7))  # the user goes to the window's app and back
         mac = SimpleNamespace(cua=SimpleNamespace(cua_front_app=lambda: next(fronts), cua_clicks=lambda *_: None, cua_pointer=lambda *_: 0),
-                              typing=window, switched=False, unheard=False, held=None, inner={}, modifiers=0, pressed=(None, (0, 0), 0, 1),
+                              typing=window, switched=False, unheard=False, away=False, held=None, inner={}, modifiers=0, pressed=(None, (0, 0), 0, 1),
                               posted=0, acted=-100, borrowed=None, lifting=False, soon=None, target=lambda: (window, .5, .5),
                               session=lambda window: 1, count=lambda button: None, did=lambda code: None, select=chosen.append)
         mac.closed = SimpleNamespace(wait=lambda _: next(ends))
         with (patch.object(desktop, 'inside', side_effect=lambda window: window), patch.object(desktop, 'Quartz') as quartz):
             quartz.CGEventSourceSecondsSinceLastEventType.return_value = 1000
-            quartz.CGEventSourceFlagsState.return_value = 0
+            quartz.CGEventSourceFlagsState.return_value, quartz.kCGEventFlagMaskCommand = 0, 1
             ends = iter((False, False, True))
             desktop.Desktop.keep(mac)
             desktop.Desktop.point(mac, desktop.PRESS)
@@ -87,7 +87,7 @@ class Clicks(unittest.TestCase):
             mac.unheard = mac.unheard or text == b'b'  # the user goes to another app after this one
             return 0
         library = SimpleNamespace(cua_text=letter, cua_select=lambda *_: sent.append('select') or True, cua_front_app=lambda: front[0])
-        mac = SimpleNamespace(cua=library, begun=True, typing=window, unheard=False, session=lambda window: 1, did=lambda code: None)
+        mac = SimpleNamespace(cua=library, begun=True, typing=window, unheard=False, session=lambda window: 1, did=lambda code: None, stay=lambda: None)
         mac.keys, mac.listen = lambda: desktop.Desktop.keys(mac), lambda: desktop.Desktop.listen(mac)
         with patch.object(desktop, 'visible', return_value=True), patch.object(desktop, 'is_system', return_value=False):
             asyncio.run(desktop.Desktop.type(mac, 'abcd'))
@@ -106,7 +106,7 @@ class Clicks(unittest.TestCase):
         field = desktop.OURS[1]
         windows = [dict(kCGWindowOwnerPID=8, kCGWindowNumber=6, kCGWindowLayer=0), dict(kCGWindowOwnerPID=9, kCGWindowNumber=7, kCGWindowLayer=0)]
         fronts, back, ends = iter(()), [], iter(())
-        mac = SimpleNamespace(cua=SimpleNamespace(cua_front_app=lambda: next(fronts)), switched=False, unheard=False, posted=0, acted=10**9,
+        mac = SimpleNamespace(cua=SimpleNamespace(cua_front_app=lambda: next(fronts)), typing=None, switched=False, unheard=False, posted=0, acted=10**9,
                               borrowed=None, lifting=False, soon=None, hand_back=back.append, closed=SimpleNamespace(wait=lambda _: next(ends)))
         with patch.object(desktop, 'Quartz') as quartz:
             quartz.CGEventSourceSecondsSinceLastEventType.return_value = 10**9
@@ -166,6 +166,82 @@ class Clicks(unittest.TestCase):
                     with self.assertRaises(desktop.Error):
                         desktop.Desktop.press_button(mac, 0)
                     self.assertEqual(calls, ['lift'])
+
+    def test_a_press_in_a_browser_does_not_reach_another_window_that_came_there_before_it_was_sent(self):
+        from engine import desktop
+        own, other, user = ((1, 2), .5, .5), ((3, 4), .1, .1), (8, 9)
+        press = desktop.REAL[0][desktop.PRESS]
+        for there in own, other:
+            under, sent, posted, fronts = [own], [], [], []
+            mac = SimpleNamespace(at=(50, 50), borrowed=None, soon=None, typing=None, target=lambda: under[0], unnoticed=lambda window: None,
+                                  count=lambda button: None, post=lambda kind, button: posted.append(kind), turn=asyncio.Lock(),
+                                  point=lambda *args: sent.append(args), cua=SimpleNamespace(cua_front=lambda *window: fronts.append(window)))
+            mac.borrow = lambda: desktop.Desktop.borrow(mac)
+            with (patch.object(desktop, 'is_system', return_value=False), patch.object(desktop, 'covered', return_value=False),
+                  patch.object(desktop, 'is_browser', return_value=True),
+                  patch.object(desktop, 'front_window', side_effect=lambda: fronts[-1] if fronts else user)):
+                desktop.Desktop.press_button(mac, 0)
+                under[0] = there
+                desktop.Desktop.lift_button(mac, 0)  # a click
+                self.assertEqual(sent, [(desktop.PRESS, 0, own), (desktop.RELEASE, 0)])
+                sent.clear()
+                under[0] = own
+                desktop.Desktop.press_button(mac, 0)
+                under[0] = there
+                asyncio.run(desktop.Desktop.hold(mac))  # a drag, which takes the user's pointer
+                if there == own:
+                    self.assertEqual((posted[-1], mac.borrowed[2], mac.soon), (press, user, None))
+                    continue
+                self.assertEqual((posted, mac.borrowed, fronts), ([], None, [own[0], user]))
+                with self.assertRaises(desktop.Error):
+                    desktop.Desktop.go(mac, (60, 50))  # the model hears of it with its next command
+                desktop.Desktop.lift_button(mac, 0)
+                self.assertEqual((posted, sent), ([], [(desktop.RELEASE, 0)]))
+
+    def test_keys_stop_when_the_user_chose_another_window_of_the_same_app(self):
+        from engine import desktop
+        own, other, sent, chosen = (1, 2), (1, 3), [], []
+        mac = SimpleNamespace(typing=own, begun=True, switched=False, unheard=False, away=False, held=None, inner={}, modifiers=0, pressed=(None, (0, 0), 0, 1),
+                              posted=0, acted=-100, borrowed=None, lifting=False, soon=None, target=lambda: (own, .5, .5),
+                              session=lambda window: 1, at=(50, 50), count=lambda button: desktop.Desktop.count(mac, button), did=lambda code: None,
+                              select=chosen.append, cua=SimpleNamespace(cua_front_app=lambda: 1, cua_clicks=lambda *_: None, cua_pointer=lambda *_: 0,
+                                                  cua_text=lambda session, text: sent.append(text.decode()) or 0,
+                                                  cua_key=lambda session, name, down, modifiers: sent.append((name.decode(), down)) or 0))
+        mac.keys, mac.listen, mac.stay = (lambda: desktop.Desktop.keys(mac)), (lambda: desktop.Desktop.listen(mac)), (lambda: desktop.Desktop.stay(mac))
+
+        def user(top, ago):
+            windows = [dict(kCGWindowOwnerPID=w[0], kCGWindowNumber=w[1], kCGWindowLayer=0) for w in (top, own, other)]
+            ends = iter((False, True))
+            mac.closed = SimpleNamespace(wait=lambda _: next(ends))
+            with patch.object(desktop, 'Quartz') as quartz:
+                quartz.CGEventSourceSecondsSinceLastEventType.return_value = ago
+                quartz.CGEventSourceFlagsState.return_value, quartz.kCGEventFlagMaskCommand = 0, 1
+                quartz.CGWindowListCopyWindowInfo.return_value = windows
+                desktop.Desktop.keep(mac)
+
+        def typed():
+            with patch.object(desktop, 'visible', return_value=True):
+                asyncio.run(desktop.Desktop.type(mac, 'a'))
+        with patch.object(desktop, 'inside', side_effect=lambda window: window), patch.object(desktop, 'is_system', return_value=False):
+            user(own, 0)  # clicked in the window itself
+            typed()
+            user(other, 10)  # no click of the user: the engine's own keys opened it, and the next ones are meant for it
+            typed()
+            self.assertEqual(sent, ['a', 'a'])
+            user(other, 0)
+            with self.assertRaises(desktop.Error):
+                typed()
+            with patch.object(desktop, 'visible', return_value=True):
+                with self.assertRaises(desktop.Error):
+                    asyncio.run(desktop.Desktop.key(mac, 'a', True))
+                self.assertEqual(sent, ['a', 'a'])
+                asyncio.run(desktop.Desktop.key(mac, 'a', False))  # a key that is down can always go up
+            self.assertEqual((sent[2:], chosen), ([('a', False)], []))  # and the user's window keeps the user's keys
+            desktop.Desktop.point(mac, desktop.PRESS)  # a press chooses the window again, as a person's does
+            typed()
+            user(other, .5)  # from before that press
+            typed()
+            self.assertEqual((sent[3:], chosen), (['a', 'a'], [own]))
 
     def test_a_scroll_tells_the_window_first_where_the_pointer_is(self):
         from engine import desktop

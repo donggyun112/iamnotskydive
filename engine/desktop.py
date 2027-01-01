@@ -295,9 +295,10 @@ class Desktop:
         self.typing = None    # the window that was pressed last gets the keys
         self.switched = False  # another app came forward since, which may have taken the selection from that window
         self.unheard = False   # the same for keys, which need less than a press to get it back
+        self.away = False      # the user chose another window of the same app since, and that one gets the app's keys
         self.begun = False     # something was pressed or typed in this task
         self.lifting = False   # a window is on its way to the top, which brings its app forward for that moment
-        self.soon = None      # a button that went down in a browser and may still be a click
+        self.soon = None      # a button that went down in a browser and may still be a click, and the target it went down on
         self.borrowed = None  # the button the user's pointer holds, where it was and which window was in front
         self.pressed = None, (0, 0), 0, 1  # the last press: button, place, time and which in a row it was
         self.turn = asyncio.Lock()
@@ -452,6 +453,7 @@ class Desktop:
         again = (last == button and now-when < NSEvent.doubleClickInterval()
                  and max(abs(self.at[0]-x), abs(self.at[1]-y)) <= SAME_PLACE)
         self.pressed = button, self.at, now, clicks+1 if again else 1
+        self.away = False  # whichever way it is pressed, its window is the chosen one again
 
     def select(self, window):
         """Otherwise the first press would only select the window. An ordinary window needs an empty click besides, which
@@ -481,7 +483,7 @@ class Desktop:
         if phase == PRESS:
             self.acted = time.monotonic()
             self.inner[window] = inside(window)
-            if window != self.typing or self.switched:
+            if window != self.typing or self.switched or self.away:
                 self.switched = self.unheard = False  # before, as it may happen again meanwhile
                 self.select(window)
             self.typing = self.held = window
@@ -514,6 +516,12 @@ class Desktop:
             front = self.cua.cua_front_app()
             if front and front != last:
                 last, self.switched, self.unheard = front, True, True
+            typing = self.typing  # once, a press changes it meanwhile
+            if user > now-1 and typing and front == typing[0] and user > self.pressed[2]:
+                # ponytail: the one on top stands for the chosen one, Accessibility could tell for sure. Only after the user did
+                # something, since a window that the engine's own keys opened is meant to get the next ones.
+                self.away = typing != visible(lambda w: w['kCGWindowOwnerPID'] == front and (
+                    w['kCGWindowLayer'] == 0 or w['kCGWindowNumber'] == typing[1]))
             if not front or self.borrowed or self.lifting or self.soon is not None:
                 continue
             if user > now-1 or now > self.acted+START_S or front in OURS or self.home in OURS:
@@ -571,8 +579,8 @@ class Desktop:
 
     def borrow(self):
         """Press with the user's own pointer."""
-        button, self.soon = self.soon, None
-        window, before = self.target()[0], front_window()
+        (button, (window, *_)), self.soon = self.soon, None
+        before = front_window()
         place = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
         system = is_system(window)
         if window != before and not system:
@@ -581,7 +589,12 @@ class Desktop:
             while front_window() != window and time.monotonic() < end:
                 time.sleep(.01)
             time.sleep(.05)
-        self.borrowed, self.typing = (button, place, None if system or before == window else before), None if system else window
+        before = None if system or before == window else before
+        if self.target()[0] != window:  # the user's pointer presses whatever is there by now
+            if before:
+                self.cua.cua_front(*before)
+            raise Error('another window came to this place, so it was not pressed')
+        self.borrowed, self.typing = (button, place, before), None if system else window
         self.post(Quartz.kCGEventMouseMoved, 0)
         self.count(button)
         self.post(REAL[button][PRESS], button)
@@ -597,8 +610,11 @@ class Desktop:
     async def hold(self):
         await asyncio.sleep(CLICK_S)
         async with self.turn:
-            if self.soon is not None:
-                await asyncio.to_thread(self.borrow)
+            if soon := self.soon:
+                try:
+                    await asyncio.to_thread(self.borrow)
+                except Error:
+                    self.soon = soon  # nobody hears of it here, but the next move does, and a release still clicks the window
 
     def go(self, to):
         if self.soon is not None:
@@ -623,10 +639,10 @@ class Desktop:
             if target[0] != window:
                 raise Error('another window came to this place, so it was not pressed')
         if is_system(window):
-            self.soon = button
+            self.soon = button, target
             self.borrow()
         elif is_browser(window[0]):
-            self.soon = button
+            self.soon = button, target
         else:
             self.point(PRESS, button, target)  # the one that was looked at, not what is there by now
 
@@ -635,8 +651,8 @@ class Desktop:
             self.give_back()
         else:
             if self.soon is not None:
-                self.soon = None
-                self.point(PRESS, button)
+                (_, target), self.soon = self.soon, None
+                self.point(PRESS, button, target)
             self.point(RELEASE, button)
 
     async def move(self, x, y):
@@ -705,9 +721,18 @@ class Desktop:
                 self.unheard = True
                 raise Error('the window could not be selected, so nothing was typed')
 
+    def stay(self):
+        """Keys go to an app, and it gives them to the window the user chose in it. Selecting the other one for them would
+        take the user's own keys there too, so that is left to a press."""
+        if self.away and self.typing and self.cua.cua_front_app() == self.typing[0]:
+            raise Error('the user is in another window of this app, which would get the keys')
+
     async def key(self, name, down, modifiers=0):
         self.acted = time.monotonic()
-        self.did(self.cua.cua_key(await self.keys(), NAMES.get(name, name).lower().encode(), down, self.modifiers | modifiers))
+        session = await self.keys()
+        if down:  # one that is down can always go up
+            self.stay()
+        self.did(self.cua.cua_key(session, NAMES.get(name, name).lower().encode(), down, self.modifiers | modifiers))
 
     async def press(self, key):
         *modifiers, key = key.split('+') if len(key) > 1 else [key]
@@ -721,6 +746,7 @@ class Desktop:
         session, start = await self.keys(), time.monotonic()
         for i, letter in enumerate(text, 1):  # one key each, an app without a text field reads only the first of several
             await self.listen()  # the user may go to another app in the middle of it
+            self.stay()
             self.did(self.cua.cua_text(session, letter.encode()))
             await asyncio.sleep(start+i*min(LETTER_S, TEXT_S/len(text))-time.monotonic())  # the user sees it being typed
 
