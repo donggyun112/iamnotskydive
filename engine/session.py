@@ -202,8 +202,8 @@ class Session:
 
     def shows_effect(self, finished, at, pixels):
         """Whether a change of the scene in a capture is what the last click or key did. It stands out from what changes
-        all the time anyway."""
-        row = next((r for r in reversed(self.history[:finished]) if r['action'] not in QUIET), {})
+        all the time anyway. A cancelled one did nothing."""
+        row = next((r for r in reversed(self.history[:finished]) if r['action'] not in QUIET and r['status'] != 'superseded'), {})
         usual = median([f.pixels for f in list(self.frames)[-8:]] or [0])
         return 'end_ms' in row and self.ms(at)-row['end_ms'] <= EFFECT*1000 and pixels > 2*usual
 

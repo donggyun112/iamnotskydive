@@ -205,13 +205,24 @@ class Replies(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_a_change_soon_after_a_click_or_key_is_its_effect(self):
         s = self.s
-        s.history[:] = [dict(action='click', end_ms=1000), dict(action='move', end_ms=1010)]
+        s.history[:] = [dict(action='click', status='ACK', end_ms=1000), dict(action='move', status='ACK', end_ms=1010)]
         at = lambda ms: s.started+ms/1000
         self.assertEqual([s.shows_effect(2, at(1400), 50), s.shows_effect(2, at(2600), 50), s.shows_effect(0, at(1400), 50)],
                          [True, False, False])
         for n in range(8):
             frame(s, 10+n, 1700)  # moving dashes
         self.assertEqual([s.shows_effect(2, at(1400), 1790), s.shows_effect(2, at(1400), 7800)], [False, True])
+
+    async def test_a_cancelled_click_has_no_effect_and_the_one_before_it_still_does(self):
+        s = session()
+        self.addCleanup(s.trace.close)
+        at = lambda ms: s.started+ms/1000
+        s.history = [dict(action='click', status='superseded', end_ms=1000)]
+        self.assertFalse(s.shows_effect(1, at(1400), 50))
+        s.history[0]['status'] = 'unconfirmed: no answer'  # it may have got there
+        self.assertTrue(s.shows_effect(1, at(1400), 50))
+        s.history = [dict(action='click', status='ACK', end_ms=500), dict(action='click', status='superseded', end_ms=1000)]
+        self.assertEqual([s.shows_effect(2, at(1400), 50), s.shows_effect(2, at(2200), 50)], [True, False])
 
     async def test_a_slow_reply_is_told_later(self):
         one, two = reply(self.s, 1), reply(self.s, 2, frame(self.s, 2))
