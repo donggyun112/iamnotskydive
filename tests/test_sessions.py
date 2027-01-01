@@ -206,12 +206,13 @@ class Added(unittest.IsolatedAsyncioTestCase):
         s.trace.close()
 
     async def test_the_field_reaches_the_work_through_stdin(self):
-        code = ("import asyncio,launch_mac\nasync def f():\n q=launch_mac.engine.Words(); t=asyncio.create_task(launch_mac.listen(q))\n"
-                " print(await q.get(), await q.get(), repr(await q.get()), q.listening, type(await q.get()).__name__)\nasyncio.run(f())")
+        code = ("import asyncio,launch_mac,types\nasync def f():\n q=launch_mac.engine.Words(); had=[]\n"
+                " t=asyncio.create_task(launch_mac.listen(q, types.SimpleNamespace(field=had.append)))\n"
+                " print(await q.get(), await q.get(), repr(await q.get()), q.listening, type(await q.get()).__name__, had)\nasyncio.run(f())")
         process = await asyncio.create_subprocess_exec(sys.executable, '-c', code, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         out, _ = await asyncio.wait_for(process.communicate(
-            '{"said": "더 크게"}\n{"said": "빨리"}\n{"listening": true}\n{"heard": "메모"}\n'.encode()), 20)
-        self.assertEqual(out.decode().strip(), "더 크게 빨리 '' True Heard")
+            '{"said": "더 크게"}\n{"field": true}\n{"said": "빨리"}\n{"listening": true}\n{"heard": "메모"}\n'.encode()), 20)
+        self.assertEqual(out.decode().strip(), "더 크게 빨리 '' True Heard [True]")
 
 
 class Summary(unittest.IsolatedAsyncioTestCase):

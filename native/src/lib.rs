@@ -43,12 +43,6 @@ pub unsafe extern "C" fn cua_close(session: *mut InteractiveInputSession) {
     }
 }
 
-/// Undoes `cua_select`.
-#[no_mangle]
-pub extern "C" fn cua_rest(pid: i32, window_id: u32) -> bool {
-    skylight::post_app_defocus_record(pid, window_id)
-}
-
 fn held(mask: u32) -> Vec<Modifier> {
     [Modifier::Shift, Modifier::Control, Modifier::Option, Modifier::Command]
         .into_iter().enumerate().filter(|(bit, _)| mask >> bit & 1 == 1).map(|(_, m)| m).collect()
@@ -117,6 +111,14 @@ pub unsafe extern "C" fn cua_text(session: *const InteractiveInputSession, text:
 #[no_mangle]
 pub extern "C" fn cua_select(pid: i32, window_id: u32) -> bool {
     skylight::post_window_key_records(pid, None, window_id)
+}
+
+/// The same for a window of the app in front after a field that floats over it took the keyboard. That app still counts itself
+/// active and ignores `cua_select`, so it has to let go first. Cua waits for that only when the window to let go is another
+/// one, and no window has the number 0.
+#[no_mangle]
+pub extern "C" fn cua_again(pid: i32, window_id: u32) -> bool {
+    skylight::post_window_key_records(pid, Some(0), window_id)
 }
 
 /// A window that was not the selected one takes the first click for its focus only and drops it, even after `cua_select`.

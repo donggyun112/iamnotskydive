@@ -26,7 +26,7 @@ import objc
 import CoreMedia
 import Quartz
 import ScreenCaptureKit as Kit
-from AppKit import NSApplication, NSColor, NSEvent, NSObject, NSRunningApplication, NSScreenSaverWindowLevel, NSWindow, NSWorkspace
+from AppKit import NSApplication, NSColor, NSEvent, NSObject, NSRunningApplication, NSScreenSaverWindowLevel, NSWindow
 from Quartz import CATransaction
 from playwright.async_api import Error
 
@@ -60,7 +60,7 @@ def bridge():
     pointer, whole, bits, real, text = ctypes.c_void_p, ctypes.c_int, ctypes.c_uint32, ctypes.c_double, ctypes.c_char_p
     for name, arguments, result in (
             ('cua_open', [whole, bits], pointer), ('cua_close', [pointer], None),
-            ('cua_select', [whole, bits], ctypes.c_bool), ('cua_rest', [whole, bits], ctypes.c_bool),
+            ('cua_select', [whole, bits], ctypes.c_bool), ('cua_again', [whole, bits], ctypes.c_bool),
             ('cua_front', [whole, bits], ctypes.c_bool), ('cua_front_app', [], whole), ('cua_keyboard', [whole, bits], ctypes.c_bool),
             ('cua_raise', [whole, bits], ctypes.c_bool), ('cua_wake', [whole, bits, real, real, real, real], ctypes.c_bool),
             ('cua_pointer', [pointer, whole, whole, bits, real, real], whole), ('cua_scroll', [pointer, real, real, real, real], whole),
@@ -297,6 +297,7 @@ class Desktop:
         self.switched = False  # another app came forward since, which may have taken the selection from that window
         self.unheard = False   # the same for keys, which need less than a press to get it back
         self.away = False      # the user chose another window of the same app since, and that one gets the app's keys
+        self.taken = None      # the app in front whose window lost the keyboard to the field in bar.py
         self.begun = False     # something was pressed or typed in this task
         self.lifting = False   # a window is on its way to the top, which brings its app forward for that moment
         self.soon = None      # a button that went down in a browser and may still be a click, and the target it went down on
@@ -332,9 +333,7 @@ class Desktop:
         self.stream.removeStreamOutput_type_error_(self.output, 0, None)
         with self.output.busy:
             self.output.over = True  # Python may end now, no picture is being copied
-        front = NSWorkspace.sharedWorkspace().frontmostApplication().processIdentifier()
-        if self.typing and self.typing[0] != front:
-            self.cua.cua_rest(*self.typing)
+        # The app keeps what `select` told it. iPhone Mirroring would take no scrolls in the next task until something is pressed in it.
         for session in self.sessions.values():
             self.cua.cua_close(session)
 
@@ -456,11 +455,22 @@ class Desktop:
         self.pressed = button, self.at, now, clicks+1 if again else 1
         self.away = False  # whichever way it is pressed, its window is the chosen one again
 
+    def field(self, has):
+        """The field in bar.py got the keyboard or gave it back. The app in front stays in front, so it cannot be seen from here."""
+        self.taken = self.cua.cua_front_app() if has else None
+
+    def choose(self, window):
+        """For a press or a key, which has to follow: an app that was told to let go may take no scrolls until something is pressed in it."""
+        if window[0] != self.taken:
+            return self.cua.cua_select(*window)
+        self.taken = None  # before, as it may happen again meanwhile
+        return self.cua.cua_again(*window)
+
     def select(self, window):
         """Otherwise the first press would only select the window. An ordinary window needs an empty click besides, which
         would close a list or a menu that floats."""
         self.typing = None  # until it worked, so that no key goes to the window before
-        done = self.cua.cua_select(*window)
+        done = self.choose(window)
         for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionIncludingWindow, window[1]):
             if done and w['kCGWindowLayer'] == 0 and self.inner[window] == window:
                 (x, y), box = self.at, w['kCGWindowBounds']
@@ -484,7 +494,7 @@ class Desktop:
         if phase == PRESS:
             self.acted = time.monotonic()
             self.inner[window] = inside(window)
-            if window != self.typing or self.switched or self.away:
+            if window != self.typing or self.switched or self.away or window[0] == self.taken:
                 self.switched = self.unheard = False  # before, as it may happen again meanwhile
                 self.select(window)
             self.typing = self.held = window
@@ -727,9 +737,9 @@ class Desktop:
 
     async def listen(self):
         """Selects the window again for the keys, without the empty click of a press, which could end a selection of text."""
-        if self.unheard and self.typing and self.cua.cua_front_app() != self.typing[0] and not is_system(self.typing):
+        if self.typing and (self.typing[0] == self.taken or self.unheard and self.cua.cua_front_app() != self.typing[0]) and not is_system(self.typing):
             self.unheard = False  # before, as it may happen again meanwhile
-            if not await asyncio.to_thread(self.cua.cua_select, *self.typing):
+            if not await asyncio.to_thread(self.choose, self.typing):
                 self.unheard = True
                 raise Error('the window could not be selected, so nothing was typed')
 
@@ -767,5 +777,7 @@ class Desktop:
     async def wheel(self, dx, dy):
         target = window, x, y = self.target()  # once, both have to reach the same window
         self.inner[window] = inside(window)
+        # ponytail: after the user was in another app, iPhone Mirroring takes no scrolls until something is pressed on its screen. Selecting
+        # it, a click outside or on its top edge and a trackpad's phases did not help (2027-01-02), and a press there may do something.
         self.point(MOVE, target=target)  # a window can forget where the pointer is when another app comes forward, and then does not scroll
         self.did(self.cua.cua_scroll(self.session(window), x, y, dy, dx))

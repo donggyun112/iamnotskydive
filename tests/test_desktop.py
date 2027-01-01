@@ -41,10 +41,10 @@ class Clicks(unittest.TestCase):
             sent.clear()
             library = SimpleNamespace(cua_select=lambda *_: selected, cua_wake=lambda *_: woken, cua_clicks=lambda *_: None,
                                       cua_pointer=lambda session, phase, *_: sent.append(phase) or 0)
-            mac = SimpleNamespace(cua=library, typing=(8, 9), switched=False, unheard=False, away=False, held=None, inner={}, at=(50, 50), modifiers=0, pressed=(None, (0, 0), 0, 1),
+            mac = SimpleNamespace(cua=library, typing=(8, 9), switched=False, unheard=False, away=False, taken=None, held=None, inner={}, at=(50, 50), modifiers=0, pressed=(None, (0, 0), 0, 1),
                                   target=lambda: (window, .5, .5), session=lambda window: 1, count=lambda button: None,
                                   did=lambda code: None)
-            mac.select = lambda window: desktop.Desktop.select(mac, window)
+            mac.select, mac.choose = lambda window: desktop.Desktop.select(mac, window), lambda window: desktop.Desktop.choose(mac, window)
             try:
                 desktop.Desktop.point(mac, desktop.PRESS)
             except desktop.Error:
@@ -61,7 +61,7 @@ class Clicks(unittest.TestCase):
         from engine import desktop
         window, chosen, fronts = (1, 2), [], iter((7, 7, 7))  # the user goes to the window's app and back
         mac = SimpleNamespace(cua=SimpleNamespace(cua_front_app=lambda: next(fronts), cua_clicks=lambda *_: None, cua_pointer=lambda *_: 0),
-                              typing=window, switched=False, unheard=False, away=False, held=None, inner={}, modifiers=0, pressed=(None, (0, 0), 0, 1),
+                              typing=window, switched=False, unheard=False, away=False, taken=None, held=None, inner={}, modifiers=0, pressed=(None, (0, 0), 0, 1),
                               posted=0, acted=-100, borrowed=None, lifting=False, soon=None, target=lambda: (window, .5, .5),
                               session=lambda window: 1, count=lambda button: None, did=lambda code: None, select=chosen.append)
         mac.closed = SimpleNamespace(wait=lambda _: next(ends))
@@ -88,7 +88,8 @@ class Clicks(unittest.TestCase):
             mac.unheard = mac.unheard or text == b'b'  # the user goes to another app after this one
             return 0
         library = SimpleNamespace(cua_text=letter, cua_select=lambda *_: sent.append('select') or True, cua_front_app=lambda: front[0])
-        mac = SimpleNamespace(cua=library, begun=True, typing=window, unheard=False, session=lambda window: 1, did=lambda code: None, stay=lambda: None)
+        mac = SimpleNamespace(cua=library, begun=True, typing=window, unheard=False, taken=None, session=lambda window: 1, did=lambda code: None, stay=lambda: None)
+        mac.choose = lambda window: desktop.Desktop.choose(mac, window)
         mac.keys, mac.listen = lambda: desktop.Desktop.keys(mac), lambda: desktop.Desktop.listen(mac)
         with patch.object(desktop, 'visible', return_value=True), patch.object(desktop, 'is_system', return_value=False):
             asyncio.run(desktop.Desktop.type(mac, 'abcd'))
@@ -249,7 +250,7 @@ class Clicks(unittest.TestCase):
     def test_keys_stop_when_the_user_chose_another_window_of_the_same_app(self):
         from engine import desktop
         own, other, sent, chosen = (1, 2), (1, 3), [], []
-        mac = SimpleNamespace(typing=own, begun=True, switched=False, unheard=False, away=False, held=None, inner={}, modifiers=0, pressed=(None, (0, 0), 0, 1),
+        mac = SimpleNamespace(typing=own, begun=True, switched=False, unheard=False, away=False, taken=None, held=None, inner={}, modifiers=0, pressed=(None, (0, 0), 0, 1),
                               posted=0, acted=-100, borrowed=None, lifting=False, soon=None, target=lambda: (own, .5, .5),
                               session=lambda window: 1, at=(50, 50), count=lambda button: desktop.Desktop.count(mac, button), did=lambda code: None,
                               select=chosen.append, cua=SimpleNamespace(cua_front_app=lambda: 1, cua_clicks=lambda *_: None, cua_pointer=lambda *_: 0,
@@ -296,13 +297,43 @@ class Clicks(unittest.TestCase):
         sent, under = [], iter((((1, 2), .5, .4), ((3, 4), .1, .1)))  # another window comes under the pointer meanwhile
         library = SimpleNamespace(cua_scroll=lambda window, *given: sent.append(('scroll', window, *given)) or 0,
                                   cua_pointer=lambda window, phase, button, modifiers, x, y: sent.append((phase, window, x, y)) or 0)
-        mac = SimpleNamespace(cua=library, inner={}, held=None, modifiers=0, target=lambda: next(under), session=lambda window: window,
+        mac = SimpleNamespace(cua=library, inner={}, held=None, taken=None, modifiers=0, target=lambda: next(under), session=lambda window: window,
                               did=lambda code: None)
         mac.point = lambda *given, **named: desktop.Desktop.point(mac, *given, **named)
         with (patch.object(desktop, 'inside', side_effect=lambda window: window), patch.object(desktop, 'is_system', return_value=False),
               patch.object(desktop, 'is_browser', return_value=False)):
             asyncio.run(desktop.Desktop.wheel(mac, 0, 300))
         self.assertEqual(sent, [(desktop.MOVE, (1, 2), .5, .4), ('scroll', (1, 2), .5, .4, 300, 0)])
+
+    def test_a_window_that_lost_the_keyboard_to_the_field_is_selected_anew_once_for_a_press_or_a_key(self):
+        from engine import desktop
+        window, sent = (7, 2), []
+        library = SimpleNamespace(cua_front_app=lambda: 7, cua_select=lambda *_: sent.append('select') or True,
+                                  cua_again=lambda *_: sent.append('again') or True, cua_wake=lambda *_: True, cua_clicks=lambda *_: None,
+                                  cua_pointer=lambda session, phase, *_: phase == desktop.PRESS and sent.append('press') or 0,
+                                  cua_scroll=lambda *_: sent.append('scroll') or 0, cua_text=lambda session, text: sent.append(text.decode()) or 0)
+
+        class Mac(desktop.Desktop):
+            def __init__(self):
+                self.cua, self.typing, self.begun, self.held, self.inner, self.at, self.modifiers = library, window, True, None, {}, (5, 5), 0
+                self.switched = self.unheard = self.away = False
+                self.pressed, self.taken = (None, (0, 0), 0, 1), None
+                self.target, self.session, self.did = lambda: (window, .5, .5), lambda window: 1, lambda code: None
+
+        ways = dict(press=lambda mac: mac.point(desktop.PRESS), scroll=lambda mac: asyncio.run(mac.wheel(0, 300)), a=lambda mac: asyncio.run(mac.type('a')))
+        with (patch.object(desktop.Quartz, 'CGWindowListCopyWindowInfo', return_value=[dict(kCGWindowLayer=0, kCGWindowBounds=dict(X=0, Y=0))]),
+              patch.object(desktop, 'inside', side_effect=lambda window: window), patch.object(desktop, 'is_system', return_value=False),
+              patch.object(desktop, 'is_browser', return_value=False), patch.object(desktop, 'visible', return_value=True)):
+            for name, do in ways.items():
+                for events, wanted in (((True,), ['again'][name == 'scroll':]+[name, name]), ((True, False), [name, name]), ((), [name, name])):
+                    with self.subTest(name, events=events):
+                        mac = Mac()
+                        for has in events:
+                            mac.field(has)
+                        sent.clear()
+                        do(mac)
+                        do(mac)
+                        self.assertEqual((sent, mac.typing), (wanted, window))
 
     def test_an_app_that_floats_above_the_menus_is_not_the_system(self):
         from engine import desktop

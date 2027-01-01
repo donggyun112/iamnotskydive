@@ -492,6 +492,12 @@ class Bar(NSObject):
             frame = self.panel.frame()
             self.place, self.moved = (frame.origin.x+self.shift, frame.origin.y+frame.size.height), True
 
+    def windowDidBecomeKey_(self, note):
+        self.tell(field=True)  # the app in front stays in front, and its window takes no clicks meanwhile
+
+    def windowDidResignKey_(self, note):
+        self.tell(field=False)
+
     def start_(self, sender):
         words = '\n'.join(line.rstrip() for line in self.field.stringValue().strip().splitlines())
         if not words or self.stopping:
@@ -618,6 +624,7 @@ class Bar(NSObject):
             os.set_blocking(self.ear.stdout.fileno(), False)
             if not self.tell(listening=True):
                 self.begin()
+                self.tell(field=bool(self.panel.isKeyWindow()))
             return self.show_(HINT)
         self.panel.makeKeyWindow()  # what macOS has itself, into the field
         self.panel.makeFirstResponder_(self.field)

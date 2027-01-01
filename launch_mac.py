@@ -30,8 +30,9 @@ async def follow(parent, work):
     work.cancel()
 
 
-async def listen(words):
-    """The field sends a line of JSON for each thing the user adds: typed text, all the microphone heard, or whether it is on."""
+async def listen(words, screen):
+    """The field sends a line of JSON for each thing the user adds: typed text, all the microphone heard, or whether it is on.
+    And whether it has the keyboard."""
     lines = asyncio.StreamReader()
     await asyncio.get_running_loop().connect_read_pipe(lambda: asyncio.StreamReaderProtocol(lines), sys.stdin)
     async for line in lines:
@@ -41,6 +42,8 @@ async def listen(words):
             if words.listening:
                 words.heard = words.done = ''
             words.put_nowait('')  # play may be waiting
+        elif 'field' in line:
+            screen.field(line['field'])
         else:
             words.put_nowait(engine.Heard(line['heard']) if 'heard' in line else line['said'])
 
@@ -79,9 +82,9 @@ async def play(goal, seconds, listening, **who):
     """One session for each request. What comes just as one ends is the next request."""
     words, status = engine.Words(), 'quiet'
     words.listening = listening and not goal  # started by the microphone button
-    ear = asyncio.create_task(listen(words)) if listening else None
     watch = asyncio.create_task(follow(os.getppid(), asyncio.current_task()))  # kept, or it could be collected
     async with Desktop(draw if listening else None) as screen:
+        ear = asyncio.create_task(listen(words, screen)) if listening else None
         try:
             async with asyncio.timeout(seconds):
                 while True:
