@@ -10,11 +10,13 @@ The agent keeps watching the screen as it acts. It can see a line take shape whi
 
 One request on a Mac, done in 37 seconds. The clip runs in real time and is put together from the screens the model received, with the agent’s pointer in pink.
 
-> “Open the English Wikipedia article ‘Water cycle’ in Chrome and find the diagram. Explain it to me on the screen: circle three steps and write a short note next to each.”
+> “If I could drive to the Moon at 100 km/h without stopping, how many days would it take? Look up the distance on English Wikipedia in Chrome, work it out in the Calculator app, then open the Moon’s photo large and write the answer on it.”
 
-<img src="docs/water.webp" alt="A request is typed into the field at the top of a Mac’s screen. The agent opens the article, enlarges its diagram, circles precipitation, evaporation and streamflow, and writes a note beside the diagram for each">
+<img src="docs/moon.webp" alt="A request is typed into the field at the top of a Mac’s screen. The agent reads the distance on Wikipedia, opens Calculator and divides it, then writes “About 160.3 days” over a large photo of the Moon">
 
-The agent can also write and draw over whatever is on your screen. This one took 17 seconds and is a screen recording in real time. You type into the small field at the top, and its color and the pointer’s are up to you.
+The agent works across apps and can write and draw over whatever is on your screen. This one took 21 seconds and is a screen recording in real time, with the file names in Spotlight taken out. You type into the small field at the top, and its color and the pointer’s are up to you.
+
+<sub>Moon photo: [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Moon_merged_small.jpg), uploaded by Mkfairdpm, [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)</sub>
 
 <img src="docs/drawing.webp" alt="The agent draws Homer Simpson on the left canvas using the portrait on the right as a reference">
 
