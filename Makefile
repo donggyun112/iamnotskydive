@@ -1,24 +1,19 @@
-# `make` lists the commands. Options go through ARGS: make sudoku ARGS='--seconds 60'
+# `make` lists the commands. Options go through ARGS: make mac ARGS='--agent claude'
 PY := .venv/bin/python
 NAME := I Am Not Skydive
 BRIDGE := native/target/release/libcuabridge.dylib
-APPS := $(notdir $(wildcard goals/*))
 TESTS := $(patsubst tests/%.py,%,$(wildcard tests/test_*.py))
 
-.PHONY: help setup mac native app certificate test $(APPS) $(TESTS)
+.PHONY: help setup mac native app certificate test $(TESTS)
 
 help:
 	@awk -F ':.*## ' '/^[a-z]+:.*## / {printf "make %-12s %s\n", $$1, $$2}' Makefile
-	@echo 'make <app>        work in the browser on one of: $(APPS)'
 	@echo 'make test_<name>  one file of tests/'
 
 setup: .venv/.ready  ## Python and its packages in .venv
 
 mac: .venv/.ready $(BRIDGE)  ## the field on the screen, for work on the whole Mac
 	$(PY) launch_mac.py $(ARGS)
-
-$(APPS): .venv/.ready
-	$(PY) launch.py $@ $(ARGS)
 
 native: $(BRIDGE)  ## the input library, needs Rust and Xcode's command line tools
 

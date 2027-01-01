@@ -66,7 +66,7 @@ This installs the Python packages in `.venv`. `make` alone lists all commands.
 Set `OPENAI_API_KEY` in your environment or add `OPENAI_API_KEY=your-api-key` to `.env` in the repository root. Then start a session.
 
 ```sh
-make sudoku
+.venv/bin/python launch.py sudoku
 ```
 
 The launcher opens the app in an isolated browser. A separate window shows the agent’s screen and pointer as it works.
@@ -105,8 +105,6 @@ Allow Screen Recording, Accessibility and, for voice, the microphone for your te
 
 <details>
 <summary>Options and session recordings</summary>
-
-The browser apps take these in `ARGS`, for example `make sudoku ARGS='--seconds 60'`.
 
 | Option | Effect |
 | --- | --- |
