@@ -11,13 +11,12 @@ from pathlib import Path
 
 import objc
 import Quartz
-from AppKit import (NSApplication, NSAttributedString, NSBezierPath, NSButton, NSColor, NSEvent, NSFont, NSFontAttributeName,
+from AppKit import (NSApplication, NSAttributedString, NSBezierPath, NSButton, NSColor, NSCursor, NSEvent, NSFont, NSFontAttributeName,
                     NSForegroundColorAttributeName, NSImage, NSMenu, NSMenuItem, NSPanel, NSRunningApplication, NSScreen, NSFloatingWindowLevel,
-                    NSStatusBar, NSTextAlignmentCenter, NSTextField, NSTimer, NSView, NSVisualEffectView, NSWorkspace)
-from Foundation import NSDistributedNotificationCenter, NSObject, NSUserDefaults
+                    NSStatusBar, NSTextAlignmentCenter, NSTextField, NSTimer, NSTrackingArea, NSView, NSVisualEffectView, NSWorkspace)
+from Foundation import NSBundle, NSDistributedNotificationCenter, NSObject, NSUserDefaults
 
 from . import settings
-from .desktop import bridge
 from .ink import Ink
 from .window import Window, forbidden
 
@@ -188,11 +187,31 @@ def mark():
     tip.stroke()
 
 
+def shape_pointer():
+    """macOS lets only the app in front shape the pointer, and the field is mostly over another app. This private setting allows it."""
+    library = {}
+    objc.loadBundleFunctions(NSBundle.bundleWithPath_('/System/Library/PrivateFrameworks/SkyLight.framework'), library,
+                             [('CGSMainConnectionID', b'i'), ('CGSSetConnectionProperty', b'iii@@')])
+    if len(library) == 2:
+        me = library['CGSMainConnectionID']()
+        library['CGSSetConnectionProperty'](me, me, 'SetsCursorInBackground', True)
+
+
 class Bar(NSObject):
+    def mouseMoved_(self, event):
+        """The text pointer over all of the field but its buttons."""
+        text = self.mic.superview().convertPoint_fromView_(event.locationInWindow(), None).x < self.mic.frame().origin.x
+        (NSCursor.IBeamCursor() if text else NSCursor.arrowCursor()).set()
+
+    def mouseEntered_(self, event):
+        self.mouseMoved_(event)
+
+    def mouseExited_(self, event):
+        NSCursor.arrowCursor().set()
+
     def open(self):
         self.work = self.ear = None
         self.idle = False  # it only waits for the user to say something
-        self.coming = False  # this app was asked to come to the front
         self.stopping = self.leaving = False
         self.placing = False
         self.place = NSUserDefaults.standardUserDefaults().arrayForKey_(PLACE)  # the left and upper edge
@@ -243,6 +262,9 @@ class Bar(NSObject):
         content = NSView.alloc().initWithFrame_(((0, 0), (WIDTH, HEIGHT)))
         for view in (self.field, self.mic, self.halt):
             content.addSubview_(view)
+        shape_pointer()
+        content.addTrackingArea_(NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
+            content.bounds(), 1 | 2 | 0x80 | 0x200, self, None))  # entered, left and moved, also while another app is in front
         self.back = background()
         put(self.back, content)
         self.name = NSTextField.labelWithString_('')
@@ -353,15 +375,6 @@ class Bar(NSObject):
 
     def windowDidBecomeKey_(self, note):
         self.glow()
-        self.come()
-
-    @objc.python_method
-    def come(self):
-        """The app in front ignores that the engine selects its window, so it must not be in front while the field has its keyboard."""
-        library = bridge()
-        if library.cua_front_app() != os.getpid():  # isActive says yes already
-            self.coming = True
-            library.cua_keyboard(os.getpid(), self.panel.windowNumber())
 
     def windowDidResignKey_(self, note):
         self.glow()
@@ -376,9 +389,7 @@ class Bar(NSObject):
             self.begin('--', words)
         self.field.setStringValue_('')
         self.show_(HINT)
-        self.panel.makeKeyWindow()  # the field keeps the keyboard, for what the user says next
-        self.panel.makeFirstResponder_(self.field)
-        self.come()
+        self.give_back()  # the app in front takes no clicks of the engine while the field has its keyboard
 
     def menuNeedsUpdate_(self, choices):
         """What can do the work. A press changes to it."""
@@ -466,11 +477,6 @@ class Bar(NSObject):
         front = NSWorkspace.sharedWorkspace().frontmostApplication()
         if front and front.processIdentifier() != os.getpid():
             self.before = front
-        elif self.coming:  # that can take the keyboard from the field
-            self.panel.makeKeyWindow()
-            if not self.field.currentEditor():  # or it would select what is written there
-                self.panel.makeFirstResponder_(self.field)
-        self.coming = False
 
     @objc.python_method
     def tell(self, **words):
