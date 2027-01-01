@@ -55,18 +55,18 @@ The engine keeps the last 30 seconds of [screen history](engine/conversation.py)
 
 ## Run locally
 
-You’ll need macOS, Python 3.12, and Google Chrome. The default model is `gpt-6.1-terra`. OpenAI API charges apply.
+You’ll need macOS, Python 3.12, Google Chrome, and Xcode’s command line tools. The default model is `gpt-6.1-terra`. OpenAI API charges apply.
 
 ```sh
-python3.12 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m playwright install ffmpeg
+make setup
 ```
+
+This installs the Python packages in `.venv`. `make` alone lists all commands.
 
 Set `OPENAI_API_KEY` in your environment or add `OPENAI_API_KEY=your-api-key` to `.env` in the repository root. Then start a session.
 
 ```sh
-.venv/bin/python launch.py sudoku
+make sudoku
 ```
 
 The launcher opens the app in an isolated browser. A separate window shows the agent’s screen and pointer as it works.
@@ -75,24 +75,29 @@ Replace `sudoku` with `bricks`, `pong`, `paint`, or `square` to try another app.
 
 ### Work on the Mac itself
 
-The agent can also work on your whole main screen, with a pointer of its own. This needs [Rust](https://rustup.rs) and Xcode's command line tools. Build the input library once. It uses [Cua](https://github.com/trycua/cua).
+The agent can also work on your whole main screen, with a pointer of its own. This needs [Rust](https://rustup.rs) for the input library, which uses [Cua](https://github.com/trycua/cua). The first start builds it.
 
 ```sh
-native/build.sh
-.venv/bin/python launch_mac.py "Open the Calculator and work out 47 × 23 - 18"
+make mac
 ```
 
-Without a goal, `launch_mac.py` shows a small field on the screen. Type what to do and press Enter, or press the microphone and say it. The microphone stays on until you press it again, and the agent decides from your words when to start. The square button stops the agent and the microphone. Drag the field to the left, the middle or the right below the menu bar.
+A small field appears on the screen. Type what to do and press Enter, or press the microphone and say it. The microphone stays on until you press it again, and the agent decides from your words when to start. The square button stops the agent and the microphone. Drag the field to the left, the middle or the right below the menu bar.
 
-Click the icon in the menu bar to see what does the work and to change it, open the settings or quit. You can use an API key of OpenAI or Anthropic, your ChatGPT plan, or Claude Code or Codex. Keys are kept in the macOS Keychain. The options below count for one start and leave the settings as they are.
+Click the icon in the menu bar to see what does the work and to change it, open the settings or quit. You can use an API key of OpenAI or Anthropic, your ChatGPT plan, or Claude Code or Codex. Keys are kept in the macOS Keychain. The options below count for one start and leave the settings as they are. They go in `ARGS`:
+
+```sh
+make mac ARGS='--agent claude'
+```
 
 Add `--agent claude` or `--agent codex` to let Claude Code or Codex do the work on its own login, without an OpenAI API key. `--model` picks its model, for example `--model claude-sonnet-5-6`. It then goes step by step: its commands run, and it gets the result with the new screen. That is too slow for games.
 
-On the Mac, `launch_mac.py --chatgpt` uses your ChatGPT plan instead of an API key. `--model` picks its model here too, for example `--model gpt-6.3-astra`. The browser asks you to sign in the first time. `python -m engine.login out` signs you out. The sign-in is kept in `~/Library/Application Support/I Am Not Skydive/`.
+On the Mac, `--chatgpt` uses your ChatGPT plan instead of an API key. `--model` picks its model here too, for example `--model gpt-6.3-astra`. The browser asks you to sign in the first time. `python -m engine.login out` signs you out. The sign-in is kept in `~/Library/Application Support/I Am Not Skydive/`.
 
-To make an app of it for your own Mac, run `native/build.sh`, `pip install pyinstaller` and `pyinstaller --noconfirm --distpath build app.spec`. Then drag `build/I Am Not Skydive.app` to Applications. It asks for its own permissions, again after each new build unless you ran `native/certificate.sh` once before, and keeps its sessions in `~/Library/Application Support/I Am Not Skydive/runs/`. It does not read `.env`: put the API key in its settings.
+To make an app of it for your own Mac, run `make app`. Then drag `build/I Am Not Skydive.app` to Applications. It asks for its own permissions, again after each new build unless you ran `make certificate` once before, and keeps its sessions in `~/Library/Application Support/I Am Not Skydive/runs/`. It does not read `.env`: put the API key in its settings.
 
-To use Claude through its API, put `ANTHROPIC_API_KEY` in `.env` and name the model: `launch_mac.py --model claude-opus-5-6`.
+To use Claude through its API, put `ANTHROPIC_API_KEY` in `.env` and name the model with `--model claude-opus-5-6`.
+
+To start with a goal and without the field, run `.venv/bin/python launch_mac.py "Open the Calculator and work out 47 × 23 - 18"`.
 
 Voice needs macOS 26. Your Mac turns the speech into text itself, and only the text is sent to the model. The agent hears everyone near the microphone, and videos too.
 
@@ -100,6 +105,8 @@ Allow Screen Recording, Accessibility and, for voice, the microphone for your te
 
 <details>
 <summary>Options and session recordings</summary>
+
+The browser apps take these in `ARGS`, for example `make sudoku ARGS='--seconds 60'`.
 
 | Option | Effect |
 | --- | --- |
@@ -138,10 +145,10 @@ Pass a Playwright page, a text goal, and the path to an existing empty folder.
 <summary>Run the tests</summary>
 
 ```sh
-.venv/bin/python -m unittest discover -s tests -t .
+make test
 ```
 
-The tests run without a browser or model calls. Earlier experiments are in [`archive/`](archive/).
+`make test_desktop` runs one file of them. The tests run without a browser or model calls. Earlier experiments are in [`archive/`](archive/).
 
 </details>
 
