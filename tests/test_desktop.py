@@ -100,12 +100,11 @@ class Clicks(unittest.TestCase):
                 asyncio.run(desktop.Desktop.type(mac, 'd'))
             self.assertEqual(sent, ['b', 'c'])
 
-    def test_the_field_gets_the_keyboard_back_from_an_app_that_opens(self):
+    def test_the_user_s_app_gets_the_keyboard_back_from_an_app_that_opens_and_the_field_does_not(self):
         from engine import desktop
         field = desktop.OURS[1]
-        windows = [dict(kCGWindowOwnerPID=field, kCGWindowNumber=5, kCGWindowLayer=101), dict(kCGWindowOwnerPID=field, kCGWindowNumber=6, kCGWindowLayer=3),
-                   dict(kCGWindowOwnerPID=9, kCGWindowNumber=7, kCGWindowLayer=0)]
-        fronts, back, ends = iter((8, field, 9, 9)), [], iter((False, False, True))
+        windows = [dict(kCGWindowOwnerPID=8, kCGWindowNumber=6, kCGWindowLayer=0), dict(kCGWindowOwnerPID=9, kCGWindowNumber=7, kCGWindowLayer=0)]
+        fronts, back, ends = iter(()), [], iter(())
         mac = SimpleNamespace(cua=SimpleNamespace(cua_front_app=lambda: next(fronts)), switched=False, unheard=False, posted=0, acted=10**9,
                               borrowed=None, soon=None, hand_back=back.append, closed=SimpleNamespace(wait=lambda _: next(ends)))
         with patch.object(desktop, 'Quartz') as quartz:
@@ -113,8 +112,11 @@ class Clicks(unittest.TestCase):
             quartz.CGEventSourceFlagsState.return_value = 0
             quartz.kCGEventFlagMaskCommand = 1
             quartz.CGWindowListCopyWindowInfo.return_value = windows
-            desktop.Desktop.keep(mac)
-        self.assertEqual((mac.home, back), (field, [(field, 6)]))
+            for first, home, given in ((8, 8, [(8, 6)]), (field, 9, [])):
+                back.clear()
+                fronts, ends = iter((first, 9)), iter((False, True))
+                desktop.Desktop.keep(mac)
+                self.assertEqual((mac.home, back), (home, given))
 
     def test_a_scroll_tells_the_window_first_where_the_pointer_is(self):
         from engine import desktop

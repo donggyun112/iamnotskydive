@@ -26,7 +26,7 @@ import objc
 import CoreMedia
 import Quartz
 import ScreenCaptureKit as Kit
-from AppKit import NSApplication, NSColor, NSEvent, NSFloatingWindowLevel, NSObject, NSRunningApplication, NSScreenSaverWindowLevel, NSWindow, NSWorkspace
+from AppKit import NSApplication, NSColor, NSEvent, NSObject, NSRunningApplication, NSScreenSaverWindowLevel, NSWindow, NSWorkspace
 from Quartz import CATransaction
 from playwright.async_api import Error
 
@@ -210,8 +210,7 @@ def visible(wanted):
 
 
 def window_of(process):
-    layer = NSFloatingWindowLevel if process in OURS else 0  # the field in bar.py
-    return visible(lambda w: w['kCGWindowOwnerPID'] == process and w['kCGWindowLayer'] == layer)
+    return visible(lambda w: w['kCGWindowOwnerPID'] == process and w['kCGWindowLayer'] == 0)
 
 
 def front_window():
@@ -484,7 +483,8 @@ class Desktop:
 
     def keep(self):
         """An app that opens takes the keyboard. This gives it back to the app the user works in, and leaves the new one
-        on top, where the user and the model see it. The user's own click or Command key may switch apps."""
+        on top, where the user and the model see it. The user's own click or Command key may switch apps. The field in bar.py
+        does not get it back: each line drawn in a browser brings that forward, and the two would take turns."""
         self.home, user = self.cua.cua_front_app(), -1
         last = self.home
         fresh = None  # the app that came forward, until its window is on top
@@ -501,7 +501,7 @@ class Desktop:
                 last, self.switched, self.unheard = front, True, True
             if not front or self.borrowed or self.soon is not None:
                 continue
-            if user > now-1 or now > self.acted+START_S or front in OURS:
+            if user > now-1 or now > self.acted+START_S or front in OURS or self.home in OURS:
                 self.home, fresh = front, None
             elif front != self.home:
                 fresh = front
