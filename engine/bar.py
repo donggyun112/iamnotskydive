@@ -26,7 +26,8 @@ WIDE, LINES = 430, 8  # the field with a long text, and how many lines of it are
 FLOWER = 32          # size of what turns below the field
 PETAL, REACH = 6.5, 7.6  # radius of its six petals, and how far out they are
 NAME, GAP = 28, 6    # height of the name of the step, and its distance from the field
-RING = 3             # the blue line around the field while it takes typing
+RING = 3             # the line around the field while it takes typing
+PINK = NSColor.colorWithSRGBRed_green_blue_alpha_(1, .16, .52, 1)  # of the pointer in desktop.py
 DOWN, UP, DRAGGED = 1, 2, 6  # mouse events
 SLACK = 3            # a hand moves this far in a click
 TOP, SIDE = 10, 8    # distance from the menu bar, and from the left or right edge of the screen
@@ -73,10 +74,11 @@ class Flower(NSView):
             petal = (glass or NSView).alloc().initWithFrame_(((0, 0), (2*radius, 2*radius)))
             if glass:
                 petal.setCornerRadius_(radius)
+                petal.setTintColor_(PINK.colorWithAlphaComponent_(.75))
             else:
                 petal.setWantsLayer_(True)
                 petal.layer().setCornerRadius_(radius)
-                petal.layer().setBackgroundColor_(NSColor.grayColor().CGColor())
+                petal.layer().setBackgroundColor_(PINK.CGColor())
             box.addSubview_(petal)
             self.petals.append((petal, radius))
         if fuse:  # shapes that touch become one piece of glass
@@ -476,7 +478,7 @@ class Bar(NSObject):
             self.place, self.moved = (frame.origin.x+self.shift, frame.origin.y+frame.size.height), True
 
     def glow(self):
-        colour = NSColor.keyboardFocusIndicatorColor() if self.panel.isKeyWindow() else NSColor.clearColor()
+        colour = PINK if self.panel.isKeyWindow() else NSColor.clearColor()
         self.ring.layer().setBorderColor_(colour.CGColor())
 
     def windowDidBecomeKey_(self, note):
