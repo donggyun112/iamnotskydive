@@ -26,7 +26,7 @@ WIDE, LINES = 430, 8  # the field with a long text, and how many lines of it are
 FLOWER = 32          # size of what turns below the field
 PETAL, REACH = 6.5, 7.6  # radius of its six petals, and how far out they are
 NAME, GAP = 28, 6    # height of the name of the step, and its distance from the field
-RING = 3             # the line around the field while it takes typing
+RING = 3             # the line around the field
 PINK = NSColor.colorWithSRGBRed_green_blue_alpha_(1, .16, .52, 1)  # of the pointer in desktop.py
 DOWN, UP, DRAGGED = 1, 2, 6  # mouse events
 SLACK = 3            # a hand moves this far in a click
@@ -317,6 +317,7 @@ class Bar(NSObject):
         self.ring.setWantsLayer_(True)
         self.ring.layer().setCornerRadius_(HEIGHT/2+RING)
         self.ring.layer().setBorderWidth_(RING)
+        self.ring.layer().setBorderColor_(PINK.CGColor())
         root = NSView.alloc().initWithFrame_(((0, 0), (WIDTH, HEIGHT)))
         for view in (self.ring, self.back, self.named, self.flower, self.cross):
             root.addSubview_(view)
@@ -345,7 +346,6 @@ class Bar(NSObject):
         self.halt.setHidden_(not working)
         self.flower.setHidden_(named or not working)
         self.named.setHidden_(not named or not working)
-        self.glow()
         self.lay_out()
         shimmer(self.name)
 
@@ -476,16 +476,6 @@ class Bar(NSObject):
         if not self.placing:  # the user did it
             frame = self.panel.frame()
             self.place, self.moved = (frame.origin.x+self.shift, frame.origin.y+frame.size.height), True
-
-    def glow(self):
-        colour = PINK if self.panel.isKeyWindow() else NSColor.clearColor()
-        self.ring.layer().setBorderColor_(colour.CGColor())
-
-    def windowDidBecomeKey_(self, note):
-        self.glow()
-
-    def windowDidResignKey_(self, note):
-        self.glow()
 
     def start_(self, sender):
         words = '\n'.join(line.rstrip() for line in self.field.stringValue().strip().splitlines())
