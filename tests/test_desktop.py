@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import sys
 import unittest
 from types import SimpleNamespace
@@ -86,7 +87,7 @@ class Clicks(unittest.TestCase):
             mac.unheard = mac.unheard or text == b'b'  # the user goes to another app after this one
             return 0
         library = SimpleNamespace(cua_text=letter, cua_select=lambda *_: sent.append('select') or True, cua_front_app=lambda: front[0])
-        mac = SimpleNamespace(cua=library, typing=window, unheard=False, session=lambda window: 1, did=lambda code: None)
+        mac = SimpleNamespace(cua=library, begun=True, typing=window, unheard=False, session=lambda window: 1, did=lambda code: None)
         mac.keys, mac.listen = lambda: desktop.Desktop.keys(mac), lambda: desktop.Desktop.listen(mac)
         with patch.object(desktop, 'visible', return_value=True), patch.object(desktop, 'is_system', return_value=False):
             asyncio.run(desktop.Desktop.type(mac, 'abcd'))
@@ -134,6 +135,21 @@ class Clicks(unittest.TestCase):
             desktop.Desktop.lift(mac, (9, 2))
         self.assertEqual(calls, [('keyboard', (9, 2)), ('top', (9, 2), True), ('back', (8, 3))])
         self.assertFalse(mac.lifting)
+
+    def test_the_first_keys_of_a_task_go_to_the_window_on_top_when_its_app_is_in_front(self):
+        from engine import desktop
+        for begun, front, want in ((False, 1, (1, 2)), (False, 7, None), (True, 1, None)):
+            async def listen():
+                pass
+            mac = SimpleNamespace(begun=begun, typing=None, listen=listen, session=lambda window: window, cua=SimpleNamespace(cua_front_app=lambda: front))
+            with (patch.object(desktop, 'front_window', return_value=(1, 2)), patch.object(desktop, 'spotlight', return_value=None),
+                  patch.object(desktop.time, 'monotonic', side_effect=itertools.count())):
+                if want:
+                    self.assertEqual(asyncio.run(desktop.Desktop.keys(mac)), want)
+                else:
+                    with self.assertRaises(desktop.Error):
+                        asyncio.run(desktop.Desktop.keys(mac))
+            self.assertTrue(mac.begun)
 
     def test_a_scroll_tells_the_window_first_where_the_pointer_is(self):
         from engine import desktop

@@ -295,6 +295,7 @@ class Desktop:
         self.typing = None    # the window that was pressed last gets the keys
         self.switched = False  # another app came forward since, which may have taken the selection from that window
         self.unheard = False   # the same for keys, which need less than a press to get it back
+        self.begun = False     # something was pressed or typed in this task
         self.lifting = False   # a window is on its way to the top, which brings its app forward for that moment
         self.soon = None      # a button that went down in a browser and may still be a click
         self.borrowed = None  # the button the user's pointer holds, where it was and which window was in front
@@ -609,6 +610,7 @@ class Desktop:
             self.point(MOVE)
 
     def press_button(self, button):
+        self.begun = True
         window = self.target()[0]
         clear = self.unnoticed(window)
         if clear and self.borrow_over(clear, button):
@@ -666,6 +668,7 @@ class Desktop:
 
     def search(self):
         """Command+Space is macOS's own, no window takes it. What is typed next goes to Spotlight."""
+        self.begun = True
         self.posted = self.acted = time.monotonic()
         command = Quartz.kCGEventFlagMaskCommand
         for code, down, flags in ((55, True, command), (49, True, command), (49, False, command), (55, False, 0)):
@@ -678,6 +681,9 @@ class Desktop:
     async def keys(self):
         if self.typing and not visible(lambda w: w['kCGWindowNumber'] == self.typing[1]):
             self.typing = None  # closed, and the keys must not reach another window
+        if not self.begun and not self.typing and (window := front_window()) and window[0] == self.cua.cua_front_app() and window[0] not in OURS:
+            self.typing = window  # the first keys of a task go where the user's own would, when that is what lies on top
+        self.begun = True
         await self.listen()
         end = time.monotonic()+1
         while not self.typing and not (window := spotlight()) and time.monotonic() < end:
