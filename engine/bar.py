@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import objc
@@ -213,7 +214,7 @@ class Bar(NSObject):
         """The text pointer over all of the field but its buttons."""
         at = self.mic.superview().convertPoint_fromView_(event.locationInWindow(), None)
         text = at.x < self.mic.frame().origin.x or at.y > HEIGHT
-        text = text and (self.clear.isHidden() or not Quartz.CGRectContainsPoint(self.clear.frame(), event.locationInWindow()))
+        text = text and (self.cross.isHidden() or not Quartz.CGRectContainsPoint(self.cross.frame(), event.locationInWindow()))
         (NSCursor.IBeamCursor() if text else NSCursor.arrowCursor()).set()
 
     def mouseEntered_(self, event):
@@ -257,6 +258,8 @@ class Bar(NSObject):
         self.field.cell().setWraps_(True)
         self.field.setDelegate_(self)
         self.shift = 0  # how much further left it begins while it is wide
+        self.size = self.goal = None  # its width, height and the radius of its corners, now and when it has grown
+        self.growing = None  # the timer meanwhile
         self.field.cell().setSendsActionOnEndEditing_(False)  # Enter only
         self.field.setTarget_(self)
         self.field.setAction_('start:')
@@ -274,21 +277,22 @@ class Bar(NSObject):
         self.halt.layer().setBackgroundColor_(NSColor.whiteColor().CGColor())
         self.halt.setContentTintColor_(NSColor.blackColor())
 
-        self.clear = NSButton.alloc().initWithFrame_(((0, 0), (20, 20)))
-        self.clear.setBordered_(False)
-        self.clear.setImage_(picture(cross, 20))
-        self.clear.setToolTip_('Clear')
-        self.clear.setAccessibilityLabel_('Clear')
-        self.clear.setTarget_(self)
-        self.clear.setAction_('clear:')
-        self.clear.setWantsLayer_(True)
-        self.clear.layer().setCornerRadius_(10)
-        self.clear.layer().setBorderWidth_(1)
-        self.clear.layer().setBorderColor_(NSColor.whiteColor().colorWithAlphaComponent_(.35).CGColor())
-        self.clear.layer().setBackgroundColor_(NSColor.colorWithWhite_alpha_(.25, .95).CGColor())
-        self.clear.setContentTintColor_(NSColor.whiteColor())
+        self.cross = NSButton.alloc().initWithFrame_(((0, 0), (20, 20)))
+        self.cross.setBordered_(False)
+        self.cross.setImage_(picture(cross, 20))
+        self.cross.setToolTip_('Close')
+        self.cross.setAccessibilityLabel_('Close')
+        self.cross.setTarget_(self)
+        self.cross.setAction_('close:')
+        self.cross.setWantsLayer_(True)
+        self.cross.layer().setCornerRadius_(10)
+        self.cross.layer().setBorderWidth_(1)
+        self.cross.layer().setBorderColor_(NSColor.whiteColor().colorWithAlphaComponent_(.35).CGColor())
+        self.cross.layer().setBackgroundColor_(NSColor.colorWithWhite_alpha_(.25, .95).CGColor())
+        self.cross.setContentTintColor_(NSColor.whiteColor())
 
         self.content = content = NSView.alloc().initWithFrame_(((0, 0), (WIDTH, HEIGHT)))
+        content.setClipsToBounds_(True)  # the text has its full size before the field does
         for view in (self.field, self.mic, self.halt):
             content.addSubview_(view)
         shape_pointer()
@@ -312,7 +316,7 @@ class Bar(NSObject):
         self.ring.layer().setCornerRadius_(HEIGHT/2+RING)
         self.ring.layer().setBorderWidth_(RING)
         root = NSView.alloc().initWithFrame_(((0, 0), (WIDTH, HEIGHT)))
-        for view in (self.ring, self.back, self.named, self.flower, self.clear):
+        for view in (self.ring, self.back, self.named, self.flower, self.cross):
             root.addSubview_(view)
         self.panel.setContentView_(root)
         self.panel.setDelegate_(self)
@@ -365,7 +369,38 @@ class Bar(NSObject):
             width, radius = WIDE, 24
             shown = math.ceil(min(max(size(WIDE-36).height, line), LINES*math.ceil(line)))+2
             height = 11+shown+HEIGHT
-        self.field.setFrame_(((15, HEIGHT), (WIDE-30, shown)) if long else ((12, 9), (room, 18)))
+        self.text_at = (15, 11+shown, WIDE-30, shown) if long else (12, 27, room, 18)  # from the upper edge, which stays
+        self.cross.setHidden_(not long)
+        if self.goal == (width, height, radius) and self.growing:
+            return self.shape()
+        if self.growing:
+            self.growing.invalidate()
+            self.growing = None
+        self.goal = width, height, radius
+        if not self.size or self.size == self.goal or not self.panel.isVisible() or NSWorkspace.sharedWorkspace().accessibilityDisplayShouldReduceMotion():
+            self.size = self.goal
+            return self.shape()
+        self.begun = time.monotonic(), self.size
+        self.lasts = self.panel.animationResizeTime_(((0, 0), (width+2*RING, self.panel.frame().size.height+height-self.size[1])))  # as macOS has it
+        self.growing = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(1/60, self, 'grow:', None, True)
+        self.shape()
+
+    def grow_(self, timer):
+        start, size = self.begun
+        part = min(1, (time.monotonic()-start)/self.lasts) if self.lasts else 1
+        part = 1-(1-part)**3  # quick at first
+        self.size = tuple(a+(b-a)*part for a, b in zip(size, self.goal))
+        if part == 1:
+            timer.invalidate()
+            self.growing, self.size = None, self.goal
+        self.shape()
+
+    @objc.python_method
+    def shape(self):
+        """Everything where it belongs at the size the field has now."""
+        working, (width, height, radius) = bool(self.work) and not self.idle, self.size
+        x, down, wide, high = self.text_at
+        self.field.setFrame_(((x, height-down), (wide, high)))
         self.mic.setFrameOrigin_((width-(60 if working else 30), 6))
         self.halt.setFrameOrigin_((width-30, 6))
         below = FLOWER+GAP-RING if working else 0
@@ -374,8 +409,7 @@ class Bar(NSObject):
         self.back.setCornerRadius_(radius) if hasattr(self.back, 'setCornerRadius_') else self.back.layer().setCornerRadius_(radius)
         self.ring.setFrame_(((0, below), (width+2*RING, height+2*RING)))
         self.ring.layer().setCornerRadius_(radius+RING)
-        self.clear.setHidden_(not long)
-        self.clear.setFrameOrigin_((0, below+2*RING+height-20))
+        self.cross.setFrameOrigin_((0, below+2*RING+height-20))
         wide = min(WIDTH, self.name.intrinsicContentSize().width+28)
         self.named.setFrame_(((RING+(width-wide)/2, FLOWER-NAME), (wide, NAME)))
         self.words.setFrame_(((0, 0), (wide, NAME)))
@@ -394,14 +428,10 @@ class Bar(NSObject):
     def controlTextDidChange_(self, note):
         self.lay_out()
 
-    def clear_(self, sender):
-        """As if the user had deleted it, so Command+Z brings it back."""
-        self.panel.makeKeyWindow()
-        self.panel.makeFirstResponder_(self.field)
-        editor = self.field.currentEditor()
-        editor.selectAll_(None)
-        editor.delete_(None)
-        self.lay_out()
+    def close_(self, sender):
+        """The field goes away with what is in it, until the icon in the Dock is pressed. The work goes on."""
+        self.panel.orderOut_(None)
+        self.step_back()
 
     @objc.python_method
     def say(self, hint):
@@ -678,8 +708,7 @@ class Bar(NSObject):
     def applicationShouldHandleReopen_hasVisibleWindows_(self, app, some):
         """Its icon in the Dock was pressed: the field goes away, or comes back. The work goes on."""
         if self.panel.isVisible():
-            self.panel.orderOut_(None)
-            self.step_back()
+            self.close_(None)
         else:
             self.panel.makeKeyAndOrderFront_(None)
             self.panel.makeFirstResponder_(self.field)
