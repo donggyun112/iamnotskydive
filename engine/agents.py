@@ -114,7 +114,7 @@ class Agent:
         over = False
         try:
             while True:
-                text, over = self.read(await self.next())
+                text, over = self.read(await self.heard(number))
                 if text:
                     yield text
                 if over:
@@ -124,8 +124,15 @@ class Agent:
                 with suppress(TimeoutError, RuntimeError):
                     await self.interrupt()
                     async with asyncio.timeout(20):
-                        while not self.read(await self.next(), stopped=True)[1]:
+                        while not self.read(await self.heard(number), stopped=True)[1]:
                             pass
+
+    async def heard(self, number):
+        """The next event. What it says about tokens goes into the record, in the words terra.py has for it."""
+        event = await self.next()
+        if use := self.used(event):
+            self.log('usage', reply=number, **use)
+        return event
 
     async def aside(self, messages):
         """The answer to something that is not part of its conversation, from another one of its kind."""
@@ -168,6 +175,11 @@ class Claude(Agent):
 
     async def interrupt(self):
         await self.send(dict(type='control_request', request_id=f'stop-{time.monotonic_ns()}', request=dict(subtype='interrupt')))
+
+    def used(self, event):
+        if event.get('type') == 'result' and (use := event.get('usage')):
+            cached, written = use.get('cache_read_input_tokens') or 0, use.get('cache_creation_input_tokens') or 0
+            return dict(input=(use.get('input_tokens') or 0)+cached+written, cached=cached, output=use.get('output_tokens'))
 
     def read(self, event, stopped=False):
         """The new text of an event, and whether the reply has ended with it."""
@@ -220,6 +232,11 @@ class Codex(Agent):
 
     async def interrupt(self):
         await self.send(dict(id='stop', method='turn/interrupt', params=dict(threadId=self.thread, turnId=self.turn)))
+
+    def used(self, event):
+        if event.get('method') == 'thread/tokenUsage/updated':
+            use = event['params']['tokenUsage']['last']  # of this request, `total` is of the whole conversation
+            return dict(input=use.get('inputTokens'), cached=use.get('cachedInputTokens'), output=use.get('outputTokens'))
 
     def read(self, event, stopped=False):
         params = event.get('params') or {}

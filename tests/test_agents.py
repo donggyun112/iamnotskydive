@@ -141,6 +141,22 @@ class Agents(unittest.IsolatedAsyncioTestCase):
             Codex('.', '').read(failed)
         self.assertEqual(Codex('.', '').read(failed, stopped=True), ('', True))
 
+    async def test_tokens_of_each_reply_go_into_the_record(self):
+        use = dict(input_tokens=4, cache_creation_input_tokens=9, cache_read_input_tokens=1101, output_tokens=3)
+        last = dict(inputTokens=4018, cachedInputTokens=4001, outputTokens=5)
+        tokens = dict(method='thread/tokenUsage/updated', params=dict(tokenUsage=dict(total=dict(inputTokens=8022), last=last)))
+        for agent, event, want in ((Claude, dict(type='result', usage=use), dict(input=1114, cached=1101, output=3)),
+                                   (Codex, tokens, dict(input=4018, cached=4001, output=5)),
+                                   (Claude, dict(type='result'), None), (Codex, dict(method='turn/completed'), None)):
+            program, rows = agent('.', ''), []
+            program.log = lambda name, **data: rows.append((name, data))
+
+            async def coming():
+                return event
+            program.next = coming
+            self.assertIs(await program.heard(7), event)
+            self.assertEqual(rows, [('usage', dict(reply=7, **want))] if want else [])
+
     async def test_names_of_the_models(self):
         agent = Claude('.', '')
         agent.send, events = AsyncMock(), [dict(type='system'), dict(type='control_response', response=dict(response=dict(
