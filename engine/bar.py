@@ -21,6 +21,7 @@ from .ink import Ink
 from .window import Window, forbidden
 
 WIDTH, HEIGHT = 240, 36
+WIDE, LINES = 430, 8  # the field with a long text, and how many lines of it are seen at once
 FLOWER = 32          # size of what turns below the field
 PETAL, REACH = 6.5, 7.6  # radius of its six petals, and how far out they are
 NAME, GAP = 28, 6    # height of the name of the step, and its distance from the field
@@ -165,6 +166,16 @@ def microphone():
     line.stroke()
 
 
+def cross():
+    line = NSBezierPath.bezierPath()
+    for a, b in (((6.5, 6.5), (13.5, 13.5)), ((6.5, 13.5), (13.5, 6.5))):
+        line.moveToPoint_(a)
+        line.lineToPoint_(b)
+    line.setLineWidth_(1.4)
+    line.setLineCapStyle_(1)
+    line.stroke()
+
+
 def square():
     NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(((7.5, 7.5), (9, 9)), 2, 2).fill()
 
@@ -200,7 +211,9 @@ def shape_pointer():
 class Bar(NSObject):
     def mouseMoved_(self, event):
         """The text pointer over all of the field but its buttons."""
-        text = self.mic.superview().convertPoint_fromView_(event.locationInWindow(), None).x < self.mic.frame().origin.x
+        at = self.mic.superview().convertPoint_fromView_(event.locationInWindow(), None)
+        text = at.x < self.mic.frame().origin.x or at.y > HEIGHT
+        text = text and (self.clear.isHidden() or not Quartz.CGRectContainsPoint(self.clear.frame(), event.locationInWindow()))
         (NSCursor.IBeamCursor() if text else NSCursor.arrowCursor()).set()
 
     def mouseEntered_(self, event):
@@ -241,7 +254,9 @@ class Bar(NSObject):
         self.field.setFocusRingType_(1)
         self.font = NSFont.systemFontOfSize_weight_(13, .23)
         self.field.setFont_(self.font)
-        self.field.cell().setScrollable_(True)
+        self.field.cell().setWraps_(True)
+        self.field.setDelegate_(self)
+        self.shift = 0  # how much further left it begins while it is wide
         self.field.cell().setSendsActionOnEndEditing_(False)  # Enter only
         self.field.setTarget_(self)
         self.field.setAction_('start:')
@@ -259,7 +274,21 @@ class Bar(NSObject):
         self.halt.layer().setBackgroundColor_(NSColor.whiteColor().CGColor())
         self.halt.setContentTintColor_(NSColor.blackColor())
 
-        content = NSView.alloc().initWithFrame_(((0, 0), (WIDTH, HEIGHT)))
+        self.clear = NSButton.alloc().initWithFrame_(((0, 0), (20, 20)))
+        self.clear.setBordered_(False)
+        self.clear.setImage_(picture(cross, 20))
+        self.clear.setToolTip_('Clear')
+        self.clear.setAccessibilityLabel_('Clear')
+        self.clear.setTarget_(self)
+        self.clear.setAction_('clear:')
+        self.clear.setWantsLayer_(True)
+        self.clear.layer().setCornerRadius_(10)
+        self.clear.layer().setBorderWidth_(1)
+        self.clear.layer().setBorderColor_(NSColor.whiteColor().colorWithAlphaComponent_(.35).CGColor())
+        self.clear.layer().setBackgroundColor_(NSColor.colorWithWhite_alpha_(.25, .95).CGColor())
+        self.clear.setContentTintColor_(NSColor.whiteColor())
+
+        self.content = content = NSView.alloc().initWithFrame_(((0, 0), (WIDTH, HEIGHT)))
         for view in (self.field, self.mic, self.halt):
             content.addSubview_(view)
         shape_pointer()
@@ -283,7 +312,7 @@ class Bar(NSObject):
         self.ring.layer().setCornerRadius_(HEIGHT/2+RING)
         self.ring.layer().setBorderWidth_(RING)
         root = NSView.alloc().initWithFrame_(((0, 0), (WIDTH, HEIGHT)))
-        for view in (self.ring, self.back, self.named, self.flower):
+        for view in (self.ring, self.back, self.named, self.flower, self.clear):
             root.addSubview_(view)
         self.panel.setContentView_(root)
         self.panel.setDelegate_(self)
@@ -307,26 +336,72 @@ class Bar(NSObject):
         self.mic.setContentTintColor_(NSColor.systemRedColor() if self.ear else NSColor.labelColor())
         self.mic.setToolTip_(tip)
         self.mic.setAccessibilityLabel_(tip)
-        self.field.setFrameSize_((WIDTH-(76 if working else 46), 18))
-        self.mic.setFrameOrigin_((WIDTH-(60 if working else 30), 6))
         self.halt.setHidden_(not working)
         self.flower.setHidden_(named or not working)
         self.named.setHidden_(not named or not working)
         self.glow()
+        self.lay_out()
+        shimmer(self.name)
+
+    @objc.python_method
+    def text(self):
+        """Asked of the editor while there is one: the field itself would end a Hangul letter that is not complete yet."""
+        editor = self.field.currentEditor()
+        return str(editor.string() if editor else self.field.stringValue())
+
+    @objc.python_method
+    def lay_out(self):
+        """One line, or wider and as high as the text needs when that does not fit."""
+        working, text = bool(self.work) and not self.idle, self.text()
+        room = WIDTH-(76 if working else 46)
+
+        def size(width):
+            return NSAttributedString.alloc().initWithString_attributes_(text, {NSFontAttributeName: self.font}).boundingRectWithSize_options_(
+                (width, 1e6), 1 | 2).size  # by lines, with the space between them
+        line = self.font.ascender()-self.font.descender()+self.font.leading()
+        long = '\n' in text or size(1e6).width > room-6
+        width, height, radius = WIDTH, HEIGHT, HEIGHT/2
+        if long:
+            width, radius = WIDE, 24
+            shown = math.ceil(min(max(size(WIDE-36).height, line), LINES*math.ceil(line)))+2
+            height = 11+shown+HEIGHT
+        self.field.setFrame_(((15, HEIGHT), (WIDE-30, shown)) if long else ((12, 9), (room, 18)))
+        self.mic.setFrameOrigin_((width-(60 if working else 30), 6))
+        self.halt.setFrameOrigin_((width-30, 6))
+        below = FLOWER+GAP-RING if working else 0
+        self.content.setFrame_(((0, 0), (width, height)))
+        self.back.setFrame_(((RING, below+RING), (width, height)))
+        self.back.setCornerRadius_(radius) if hasattr(self.back, 'setCornerRadius_') else self.back.layer().setCornerRadius_(radius)
+        self.ring.setFrame_(((0, below), (width+2*RING, height+2*RING)))
+        self.ring.layer().setCornerRadius_(radius+RING)
+        self.clear.setHidden_(not long)
+        self.clear.setFrameOrigin_((0, below+2*RING+height-20))
         wide = min(WIDTH, self.name.intrinsicContentSize().width+28)
-        self.named.setFrame_(((RING+(WIDTH-wide)/2, FLOWER-NAME), (wide, NAME)))
+        self.named.setFrame_(((RING+(width-wide)/2, FLOWER-NAME), (wide, NAME)))
         self.words.setFrame_(((0, 0), (wide, NAME)))
         self.name.setFrame_(((12, 6), (wide-24, 16)))
-        shimmer(self.name)
-        below = FLOWER+GAP-RING if working else 0
-        self.ring.setFrameOrigin_((0, below))
-        self.back.setFrameOrigin_((RING, below+RING))
-        height, (x, top) = HEIGHT+2*RING+below, self.place
-        area = self.area()
-        bottom = max(top-height, area.origin.y) if area else top-height  # what is below the field needs room as well
+        self.flower.setFrameOrigin_((RING+(width-FLOWER)/2, 0))
+        whole, (x, top), area = height+2*RING+below, self.place, self.area()
+        self.shift = (width-WIDTH)/2
+        if area:  # from the middle to both sides, but not over the edge of the screen
+            left, right = area.origin.x+SIDE-RING, area.origin.x+area.size.width-SIDE-RING-width
+            self.shift = x-min(max(x-self.shift, min(left, x)), max(right, x+WIDTH-width))
+        bottom = max(top-whole, area.origin.y) if area else top-whole  # what is below the field needs room as well
         self.placing = True
-        self.panel.setFrame_display_(((x, bottom), (WIDTH+2*RING, height)), True)
+        self.panel.setFrame_display_(((x-self.shift, bottom), (width+2*RING, whole)), True)
         self.placing = False
+
+    def controlTextDidChange_(self, note):
+        self.lay_out()
+
+    def clear_(self, sender):
+        """As if the user had deleted it, so Command+Z brings it back."""
+        self.panel.makeKeyWindow()
+        self.panel.makeFirstResponder_(self.field)
+        editor = self.field.currentEditor()
+        editor.selectAll_(None)
+        editor.delete_(None)
+        self.lay_out()
 
     @objc.python_method
     def say(self, hint):
@@ -356,18 +431,19 @@ class Bar(NSObject):
         NSUserDefaults.standardUserDefaults().setObject_forKey_(self.place, PLACE)
         size = self.panel.frame().size
         self.placing = True
-        self.panel.setFrame_display_animate_(((self.place[0], self.place[1]-size.height), size), True,
+        self.panel.setFrame_display_animate_(((self.place[0]-self.shift, self.place[1]-size.height), size), True,
                                              not NSWorkspace.sharedWorkspace().accessibilityDisplayShouldReduceMotion())
         self.placing = False
+        self.lay_out()  # near an edge it grows to the other side
 
     def selects_(self, point):
         """Whether a drag from there is over text in the field."""
-        return bool(self.field.stringValue()) and self.panel.contentView().hitTest_(point) in (self.field, self.field.currentEditor())
+        return bool(self.text()) and self.panel.contentView().hitTest_(point) in (self.field, self.field.currentEditor())
 
     def windowDidMove_(self, note):
         if not self.placing:  # the user did it
             frame = self.panel.frame()
-            self.place, self.moved = (frame.origin.x, frame.origin.y+frame.size.height), True
+            self.place, self.moved = (frame.origin.x+self.shift, frame.origin.y+frame.size.height), True
 
     def glow(self):
         colour = NSColor.keyboardFocusIndicatorColor() if self.panel.isKeyWindow() else NSColor.clearColor()
@@ -380,7 +456,7 @@ class Bar(NSObject):
         self.glow()
 
     def start_(self, sender):
-        words = ' '.join(self.field.stringValue().split())
+        words = '\n'.join(line.rstrip() for line in self.field.stringValue().strip().splitlines())
         if not words or self.stopping:
             return  # while it stops, the words stay in the field
         if not self.tell(said=words):
