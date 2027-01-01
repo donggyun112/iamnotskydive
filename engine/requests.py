@@ -37,6 +37,8 @@ class Reply:
     request: list = field(default_factory=list)
     format_error: str = None
     window: tuple = None
+    tracking: bool = False
+    first_text_ms: int | None = None
 
 
 class Requests:
@@ -139,6 +141,7 @@ class Requests:
         if len(s.said) > self.told:
             self.told, self.stuck = len(s.said), 0
         answer, self.answer = self.answer, None
+        reply.tracking = self.pace.overlapping and not reply.think
         self.pace.delay_ms = s.input_delay()
         return reply, self.conversation.ask(s, reply, answer, self.pace.input_limit()), answer
 
@@ -231,7 +234,10 @@ class Requests:
 
     async def commands(self, reply, lines, arriving):
         async for text in arriving:
-            if not reply.text:
+            if text and reply.first_text_ms is None:
+                reply.first_text_ms = self.s.ms()
+                if reply.tracking:
+                    self.s.first_text_delays.append(reply.first_text_ms-self.s.ms(reply.frame.at))
                 self.s.log('first_text', reply=reply.n)
             reply.text += text
             for act in lines.feed(text):

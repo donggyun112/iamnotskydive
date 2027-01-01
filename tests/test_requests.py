@@ -40,6 +40,30 @@ class Replies(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(lambda: self.s.trace.close())
         frame(self.s)
 
+    async def test_tracking_uses_first_text_even_when_no_input_follows(self):
+        s, r = self.s, self.r
+        for n in range(1, 4):
+            one = reply(s, n, frame(s, n, at=s.started+n))
+            one.first_text_ms = n*1000+900
+            s.owner = None
+            s.admit(one, dict(action='sleep', value=n))['start_ms'] = n*1000+1000
+        for n in range(4, 7):
+            self.assertEqual(s.input_delay(tracking=True), 1000)
+            one = reply(s, n, frame(s, n, at=s.started+n))
+            one.tracking = True
+            with mock.patch.object(s, 'ms', side_effect=lambda at=None: n*1000+500 if at is None else round((at-s.started)*1000)):
+                await answer(r, one, '', 'screen ', 'moving\n')
+        self.assertEqual(s.input_delay(), 1000)
+        self.assertEqual(len(s.first_text_delays), 3)
+        r.pace.tracking = True
+        r.pace.speeds.append((time.monotonic(), 2))
+        _, messages, _ = r.ask(frame(s, 7))
+        self.assertEqual(state(messages)['input_delay_ms'], 800)
+        self.assertEqual(r.pace.delay_ms, 1000)
+        r.pace.tracking = False
+        _, messages, _ = r.ask(frame(s, 8))
+        self.assertEqual(state(messages)['input_delay_ms'], 1000)
+
     async def test_commands_go_out_while_the_reply_arrives(self):
         async def arriving():
             yield 'move10,20\ncli'

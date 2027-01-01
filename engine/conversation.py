@@ -47,7 +47,7 @@ def picture(jpg):
 def facts(s, reply, answer):
     """The state that goes with a screen."""
     frame = reply.frame
-    result = dict(goal=s.goal, capture_ms=s.ms(frame.at), current_ms=s.ms(), input_delay_ms=s.input_delay(),
+    result = dict(goal=s.goal, capture_ms=s.ms(frame.at), current_ms=s.ms(), input_delay_ms=s.input_delay(reply.tracking),
                   current_utc=datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
                   browser_capture_rtt_ms=frame.rtt_ms, task_result=answer, previous_format_error=s.format_error,
                   saved_files=s.saved[:])

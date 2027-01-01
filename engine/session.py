@@ -117,6 +117,7 @@ class Session:
         self.format_error = None  # what stopped the newest reply
         self.only_planned = False  # the newest reply was a plan without a command
         self.samples = deque(maxlen=20)  # first command of each reply. Replaced moves never start and do not count.
+        self.first_text_delays = deque(maxlen=15)  # overlapping requests, including those with no input
 
     def ms(self, at=None):
         return round(((time.monotonic() if at is None else at)-self.started)*1000)
@@ -426,15 +427,24 @@ class Session:
             row['ink'] = self.on_page(act['ink'], act['size'])
         self.history.append(row)
         if reply.count == 1:
-            self.samples.append((row, reply.frame.at))
+            self.samples.append((row, self.ms(reply.frame.at), reply.first_text_ms))
         self.queue.put_nowait(row)
         self.log('ready', reply=reply.n, step=row['step'], action=row['action'], value=row['value'], target=target)
         return row
 
-    def input_delay(self):
-        """Median time from a screen to the start of the first command decided from it, None below 3 samples."""
-        delays = [row['start_ms']-self.ms(at) for row, at in self.samples if 'start_ms' in row][-5:]
-        return round(median(delays)) if len(delays) >= 3 else None
+    def input_delay(self, tracking=False):
+        """Estimate capture to first input. Keep scheduling and ordinary work on the short median."""
+        started = [(row['start_ms'], at, text) for row, at, text in self.samples if 'start_ms' in row]
+        if len(started) < 3:
+            return None
+        delays = [start-at for start, at, _ in started]
+        if tracking and len(self.first_text_delays) >= 3:
+            # During motion many replies only observe. They measure the first part of the delay too.
+            tail = [start-text for start, _, text in started if text is not None]
+            if len(tail) >= 3:
+                estimate = median(self.first_text_delays) + median(tail[-15:])
+                return round((median(delays[-15:])+estimate)/2)
+        return round(median(delays[-5:]))
 
     # Carrying out
 
