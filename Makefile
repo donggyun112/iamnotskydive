@@ -1,4 +1,4 @@
-# `make` lists the commands. Options go through ARGS: make mac ARGS='--agent claude'
+# `make` lists the commands. What they need is installed and built first, so setup and native are not in the list.
 PY := .venv/bin/python
 NAME := I Am Not Skydive
 BRIDGE := native/target/release/libcuabridge.dylib
@@ -8,14 +8,13 @@ TESTS := $(patsubst tests/%.py,%,$(wildcard tests/test_*.py))
 
 help:
 	@awk -F ':.*## ' '/^[a-z]+:.*## / {printf "make %-12s %s\n", $$1, $$2}' Makefile
-	@echo 'make test_<name>  one file of tests/'
 
-setup: .venv/.ready  ## Python and its packages in .venv
+setup: .venv/.ready
 
-mac: .venv/.ready $(BRIDGE)  ## the field on the screen, for work on the whole Mac
+mac: .venv/.ready $(BRIDGE)  ## start it, the rest is in its settings
 	$(PY) launch_mac.py $(ARGS)
 
-native: $(BRIDGE)  ## the input library, needs Rust and Xcode's command line tools
+native: $(BRIDGE)
 
 app: .venv/bin/pyinstaller $(BRIDGE)  ## build/I Am Not Skydive.app
 	@if pgrep -qf '$(CURDIR)/build/$(NAME).app/'; then echo 'Quit $(NAME) first, it runs from build/.'; exit 1; fi
