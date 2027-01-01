@@ -4,6 +4,12 @@
 
 The agent keeps watching the screen as it acts. It can see a line take shape while it’s still drawing it.
 
+> “On English Wikipedia, look up the heights in meters of the Burj Khalifa, the Eiffel Tower and the Statue of Liberty. Then open excalidraw.com and draw them as three bars side by side, standing on one line and true to scale. Write the name and height under each bar and make the tallest one red.”
+
+<img src="docs/buildings.webp" alt="The agent reads three Wikipedia articles in Chrome, then draws three bars to scale in Excalidraw and labels them with the heights of the buildings">
+
+One request on a Mac, done in 37 seconds. The clip runs in real time and is put together from the screens the model received, with the agent’s pointer in pink.
+
 <img src="docs/drawing.webp" alt="The agent draws Homer Simpson on the left canvas using the portrait on the right as a reference">
 
 <table>
