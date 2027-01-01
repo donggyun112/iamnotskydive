@@ -27,7 +27,6 @@ FLOWER = 32          # size of what turns below the field
 PETAL, REACH = 6.5, 7.6  # radius of its six petals, and how far out they are
 NAME, GAP = 28, 6    # height of the name of the step, and its distance from the field
 RING = 3             # the line around the field
-PINK = NSColor.colorWithSRGBRed_green_blue_alpha_(1, .16, .52, 1)  # of the pointer in desktop.py
 DOWN, UP, DRAGGED = 1, 2, 6  # mouse events
 SLACK = 3            # a hand moves this far in a click
 TOP, SIDE = 10, 8    # distance from the menu bar, and from the left or right edge of the screen
@@ -74,11 +73,9 @@ class Flower(NSView):
             petal = (glass or NSView).alloc().initWithFrame_(((0, 0), (2*radius, 2*radius)))
             if glass:
                 petal.setCornerRadius_(radius)
-                petal.setTintColor_(PINK.colorWithAlphaComponent_(.75))
             else:
                 petal.setWantsLayer_(True)
                 petal.layer().setCornerRadius_(radius)
-                petal.layer().setBackgroundColor_(PINK.CGColor())
             box.addSubview_(petal)
             self.petals.append((petal, radius))
         if fuse:  # shapes that touch become one piece of glass
@@ -95,6 +92,13 @@ class Flower(NSView):
         self.setAccessibilityElement_(True)
         self.setAccessibilityRole_('AXImage')
         self.setAccessibilityLabel_('Working')
+
+    def paint_(self, color):
+        for petal, _ in self.petals:
+            if hasattr(petal, 'setTintColor_'):
+                petal.setTintColor_(color.colorWithAlphaComponent_(.75))
+            else:
+                petal.layer().setBackgroundColor_(color.CGColor())
 
     def turn_(self, timer):
         if timer and self.isHidden():
@@ -274,8 +278,9 @@ class Bar(NSObject):
             button.setTarget_(self)
             button.setAction_(action)
         self.halt.setFrameOrigin_((WIDTH-30, 6))
-        self.halt.setWantsLayer_(True)
-        self.halt.layer().setCornerRadius_(12)
+        for button in (self.mic, self.halt):
+            button.setWantsLayer_(True)
+            button.layer().setCornerRadius_(12)
         self.halt.layer().setBackgroundColor_(NSColor.whiteColor().CGColor())
         self.halt.setContentTintColor_(NSColor.blackColor())
 
@@ -317,7 +322,7 @@ class Bar(NSObject):
         self.ring.setWantsLayer_(True)
         self.ring.layer().setCornerRadius_(HEIGHT/2+RING)
         self.ring.layer().setBorderWidth_(RING)
-        self.ring.layer().setBorderColor_(PINK.CGColor())
+        self.paint()
         root = NSView.alloc().initWithFrame_(((0, 0), (WIDTH, HEIGHT)))
         for view in (self.ring, self.back, self.named, self.flower, self.cross):
             root.addSubview_(view)
@@ -335,12 +340,22 @@ class Bar(NSObject):
         self.icon.setMenu_(self.choices)
         self.icon.setAutosaveName_('iamnotskydive')  # macOS keeps the place the user drags it to
 
+    @objc.python_method
+    def paint(self):
+        """In the colour the user chose, which the engine's pointer has too."""
+        color = NSColor.colorWithSRGBRed_green_blue_alpha_(*settings.color(), 1)
+        self.ring.layer().setBorderColor_(color.CGColor())
+        self.flower.paint_(color)
+        if hasattr(self.back, 'setTintColor_'):  # the older blur takes no colour
+            self.back.setTintColor_(color.colorWithAlphaComponent_(.5))
+
     def show_(self, hint):
         """The field, and while it works the flower or the name of the step below it."""
         working, named = bool(self.work) and not self.idle, bool(self.name.stringValue())
         self.say(hint)
         tip = 'Stop listening' if self.ear else 'Speak'
         self.mic.setContentTintColor_(NSColor.systemRedColor() if self.ear else NSColor.labelColor())
+        self.mic.layer().setBackgroundColor_((NSColor.whiteColor() if self.ear else NSColor.clearColor()).CGColor())  # red is hard to see on some colours
         self.mic.setToolTip_(tip)
         self.mic.setAccessibilityLabel_(tip)
         self.halt.setHidden_(not working)
@@ -742,7 +757,7 @@ def run(command, records, missing, first=False, fixed=None):
     bar.missing, bar.fixed, bar.window = missing, fixed, Window.alloc().init()
     bar.window.folder = records
     bar.window.build()
-    bar.window.busy, bar.window.closed = lambda: bool(bar.work), bar.give_back
+    bar.window.busy, bar.window.closed, bar.window.painted = lambda: bool(bar.work), bar.give_back, bar.paint
     bar.open()
     if first:
         bar.window.open('Choose what does the work.')

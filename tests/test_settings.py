@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from engine import login, settings, terra
@@ -33,9 +34,28 @@ class Settings(unittest.TestCase):
         self.assertEqual(settings.options(), dict(agent='codex', model=None, plan=False))  # not the model of the other one
 
     def test_a_broken_file_or_unknown_choice(self):
-        for text in ('', '[]', '{"mode": "x", "model": "gone", "agent_models": 3, "plan_model": 4}'):
+        for text in ('', '[]', '{"mode": "x", "model": "gone", "agent_models": 3, "plan_model": 4, "color": [1]}'):
             settings.FILE.write_text(text)
             self.assertEqual(settings.load(), settings.FIRST)
+
+    def test_the_colour_is_for_the_field_and_the_pointer(self):
+        from engine import bar, desktop
+        seen = []
+        part = SimpleNamespace(layer=lambda: SimpleNamespace(setBorderColor_=seen.append), paint_=seen.append, setTintColor_=seen.append)
+        for name in (None, 'teal'):
+            if name:
+                settings.save(color=name)
+            self.assertEqual(settings.color(), settings.COLORS[name or 'pink'])
+            bar.Bar.paint(SimpleNamespace(ring=part, flower=part, back=part))
+            with mock.patch.object(desktop, 'NSWindow') as window:  # not on the user's screen
+                window.alloc().initWithContentRect_styleMask_backing_defer_().backingScaleFactor.return_value = 2
+                arrow = desktop.Arrow(100, 100)
+            found = [desktop.Quartz.CGColorGetComponents(getattr(c, 'CGColor', lambda: c)())[0:3] for c in (*seen, arrow.color)]
+            for one in found:
+                for ours, theirs in zip(one, settings.color(), strict=True):
+                    self.assertAlmostEqual(ours, theirs, 3)
+            self.assertEqual(len(found), 4)
+            seen.clear()
 
     def test_missing(self):
         self.assertIn('OpenAI', settings.missing())

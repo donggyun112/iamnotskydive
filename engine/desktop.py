@@ -31,6 +31,7 @@ from Quartz import CATransaction
 from playwright.async_api import Error
 
 from .ink import TITLE, Ink
+from .settings import color
 
 LIBRARY = Path(__file__).resolve().parent.parent/'native/target/release/libcuabridge.dylib'
 OURS = os.getpid(), os.getppid()
@@ -120,7 +121,7 @@ class Arrow:
         self.window.contentView().setLayer_(self.root)
         self.window.contentView().setWantsLayer_(True)
 
-        self.pink = Quartz.CGColorCreateSRGB(1, .16, .52, 1)  # unlike any pointer of macOS
+        self.color = Quartz.CGColorCreateSRGB(*color(), 1)  # unlike any pointer of macOS
         self.lines = itertools.cycle([self.shape(5) for _ in range(64)])
         circle = Quartz.CGPathCreateWithEllipseInRect(((-26, -26), (52, 52)), None)
         self.rings = itertools.cycle([self.shape(4, circle) for _ in range(12)])
@@ -129,10 +130,10 @@ class Arrow:
         Quartz.CGPathCloseSubpath(tip)
         self.arrow = Quartz.CALayer.layer()
         self.root.addSublayer_(self.arrow)
-        for color, width in ((Quartz.CGColorCreateSRGB(1, 1, 1, 1), 8), (self.pink, 3)):
+        for fill, width in ((Quartz.CGColorCreateSRGB(1, 1, 1, 1), 8), (self.color, 3)):
             layer = self.shape(width, tip, self.arrow)
-            layer.setStrokeColor_(color)
-            layer.setFillColor_(color)
+            layer.setStrokeColor_(fill)
+            layer.setFillColor_(fill)
             layer.setOpacity_(1)
         self.arrow.setShadowOpacity_(.5)
         self.arrow.setShadowRadius_(4)
@@ -144,7 +145,7 @@ class Arrow:
         layer = Quartz.CAShapeLayer.layer()
         layer.setContentsScale_(self.window.backingScaleFactor())
         layer.setPath_(path)
-        layer.setStrokeColor_(self.pink)
+        layer.setStrokeColor_(self.color)
         layer.setFillColor_(None)
         layer.setLineWidth_(width)
         layer.setLineJoin_('round')

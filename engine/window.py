@@ -5,7 +5,7 @@ import threading
 
 import objc
 import Quartz
-from AppKit import (NSAlert, NSBox, NSButton, NSColor, NSFloatingWindowLevel, NSFont, NSGridView, NSImage, NSPanel, NSPopUpButton,
+from AppKit import (NSAlert, NSBezierPath, NSBox, NSButton, NSColor, NSFloatingWindowLevel, NSFont, NSGridView, NSImage, NSPanel, NSPopUpButton,
                     NSScrollView, NSSecureTextField, NSStackView, NSTabViewController, NSTabViewItem, NSTextField, NSTimer, NSView,
                     NSViewController, NSWorkspace)
 from Foundation import NSURL, NSFileManager, NSObject
@@ -124,6 +124,16 @@ def rows(*lines):
     return card(found, 10)
 
 
+def dot(color, chosen):
+    """A round of this colour, with a white one in it when it is chosen, as macOS shows its accent colours."""
+    def draw(rect):
+        for fill, edge in ((NSColor.colorWithSRGBRed_green_blue_alpha_(*color, 1), 2), *([(NSColor.whiteColor(), 8)] if chosen else [])):
+            fill.set()
+            NSBezierPath.bezierPathWithOvalInRect_(((edge, edge), (22-2*edge, 22-2*edge))).fill()
+        return True
+    return NSImage.imageWithSize_flipped_drawingHandler_((22, 22), False, draw)
+
+
 class Top(NSView):
     """Begins at the top when it scrolls."""
     def isFlipped(self):
@@ -175,6 +185,19 @@ class Window(NSObject):
         for i, (_, button) in enumerate(self.rights):
             button.setTag_(i)
 
+        self.dots = []
+        for i, (name, color) in enumerate(settings.COLORS.items()):
+            one = NSButton.radioButtonWithTitle_target_action_('', self, 'paint:')  # one of several, also to VoiceOver and the keyboard
+            one.setImage_(dot(color, False))
+            one.setAlternateImage_(dot(color, True))
+            one.setImagePosition_(1)  # only the picture
+            one.setToolTip_(name.title())
+            one.setAccessibilityLabel_(name.title())
+            one.setTag_(i)
+            self.dots.append(one)
+        colors = line(label('Color'), *self.dots)
+        colors.setAlignment_(10)  # in the middle, a round has no line of text
+
         parts = dict(api=[('Model', self.model), ('Key', self.row(self.key, self.set))], plan=[('Model', self.plans), ('Account', self.row(self.who, self.sign))],
                      agent=[('Program', self.agent), ('Model', self.its)])
         self.uses, self.more, self.cards = [], [], []
@@ -199,7 +222,8 @@ class Window(NSObject):
                 ('Model', 'cpu', [*self.cards, self.state]),
                 ('Permissions', 'lock.shield', [rows(*(line(label(name), *found) for (name, _), found in zip(RIGHTS, self.rights)))]),
                 ('Memory', 'book.closed', [self.list, line(self.about, self.wipe, width=WIDTH-2*EDGE)]),
-                ('Records', 'folder', [rows(line(self.kept, self.button('Show', 'show:'), self.clear)), self.moved])):
+                ('Records', 'folder', [rows(line(self.kept, self.button('Show', 'show:'), self.clear)), self.moved]),
+                ('Appearance', 'paintpalette', [rows(colors), label('The field changes at once, the AI’s mouse from the next task on.', True)])):
             root, stack = NSView.alloc().init(), column(views, 10)
             root.addSubview_(stack)
             pin(stack, root, EDGE, EDGE)
@@ -215,6 +239,7 @@ class Window(NSObject):
         self.window.setToolbarStyle_(2)
         self.names = {}  # agent or 'plan': the models it has, once it was asked
         self.found, self.signing, self.checking, self.busy = [], False, False, lambda: False
+        self.painted = lambda: None
         self.fill('')
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(1, self, 'look:', None, True)
 
@@ -268,6 +293,8 @@ class Window(NSObject):
             use.setState_(one == mode)
             more.setHidden_(one != mode)
             box.setBorderColor_(NSColor.controlAccentColor() if one == mode else NSColor.separatorColor())
+        for color, one in zip(settings.COLORS, self.dots):
+            one.setState_(color == saved['color'])
         self.model.selectItemWithTitle_(settings.MODELS[saved['model']][0])
         self.agent.selectItemWithTitle_(settings.AGENTS[saved['agent']])
         for menu, models, chosen in ((self.its, ['', *self.names.get(saved['agent'], [])], saved['agent_models'].get(saved['agent'], '')),
@@ -319,6 +346,11 @@ class Window(NSObject):
             text.setTextColor_(NSColor.systemRedColor() if given is False else NSColor.secondaryLabelColor())
             button.setHidden_(given is not False)
         self.clear.setEnabled_(bool(self.found) and not self.busy())
+
+    def paint_(self, sender):
+        settings.save(color=list(settings.COLORS)[sender.tag()])
+        self.fill()
+        self.painted()
 
     def change_(self, sender):
         mode, agent = MODES[sender.tag()][0] if sender in self.uses else settings.load()['mode'], list(settings.AGENTS)[self.agent.indexOfSelectedItem()]

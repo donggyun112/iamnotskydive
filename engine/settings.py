@@ -17,9 +17,11 @@ MODELS = {  # with an API key: the name in the menu, and which key it needs
 }
 COMPANY = dict(OPENAI_API_KEY='OpenAI', ANTHROPIC_API_KEY='Anthropic')
 AGENTS = dict(claude='Claude Code', codex='Codex')
-CHOICES = dict(mode=('api', 'plan', 'agent'), model=tuple(MODELS), agent=tuple(AGENTS))
+COLORS = dict(pink=(1, .16, .52), orange=(.96, .42, .05), green=(.1, .62, .3), teal=(.02, .58, .65), blue=(.13, .42, 1), purple=(.56, .28, .95),
+              graphite=(.42, .44, .5))  # of the field and the pointer. White words have to be readable on each
+CHOICES = dict(mode=('api', 'plan', 'agent'), model=tuple(MODELS), agent=tuple(AGENTS), color=tuple(COLORS))
 LACKS = dict(api='No API key', plan='Not signed in', agent='Not installed')
-FIRST = dict(mode='api', model=terra.MODEL, plan_model=terra.MODEL, agent='claude', agent_models={})
+FIRST = dict(mode='api', model=terra.MODEL, plan_model=terra.MODEL, agent='claude', agent_models={}, color='pink')
 
 
 def load():
@@ -42,6 +44,10 @@ def save(**changes):
     new = FILE.with_suffix('.new')
     new.write_text(json.dumps({**load(), **changes}))
     new.replace(FILE)
+
+
+def color():
+    return COLORS[load()['color']]
 
 
 def options():
