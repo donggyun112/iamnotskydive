@@ -578,40 +578,51 @@ class Desktop:
         self.post(REAL[button][PRESS], button)
         return True
 
+    def bring(self, window):
+        """Gives the keyboard to this window and waits until its app is in front. That does not put it on top."""
+        self.cua.cua_front(*window)
+        end = time.monotonic()+.5
+        while self.cua.cua_front_app() != window[0] and time.monotonic() < end:
+            time.sleep(.005)
+
     def borrow(self):
         """Press with the user's own pointer."""
-        (button, (window, *_)), self.soon = self.soon, None
-        before = front_window()
-        place = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
-        system = is_system(window)
-        if window != before and not system:
-            self.cua.cua_front(*window)  # the first press on a window behind would only bring it forward
-            end = time.monotonic()+.5
-            while front_window() != window and time.monotonic() < end:
-                time.sleep(.01)
-            time.sleep(.05)
-        before = None if system or before == window else before
-        if self.target()[0] != window:  # the user's pointer presses whatever is there by now
-            if before:
-                self.cua.cua_front(*before)
-            raise Error('another window came to this place, so it was not pressed')
-        self.borrowed, self.typing = (button, place, before), None if system else window
+        self.lifting = True  # before `soon` ends, or `keep` would take the browser for the app the user works in
+        try:
+            (button, (window, *_)), self.soon = self.soon, None
+            front = self.cua.cua_front_app()
+            before = window_of(front) or front_window()  # where the user works, which need not lie on top
+            place = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+            system = is_system(window)
+            if (front != window[0] or window != before) and not system:
+                self.bring(window)  # the first press on a window of an app behind would only bring it forward
+                time.sleep(.05)
+            before = None if system or before == window else before
+            if self.target()[0] != window:  # the user's pointer presses whatever is there by now
+                if before:
+                    self.bring(before)
+                raise Error('another window came to this place, so it was not pressed')
+            self.borrowed, self.typing = (button, place, before), None if system else window
+        finally:
+            self.lifting = False
         self.post(Quartz.kCGEventMouseMoved, 0)
         self.count(button)
         self.post(REAL[button][PRESS], button)
 
     def give_back(self):
-        (button, place, before), self.borrowed = self.borrowed, None
+        button, place, before = self.borrowed
         self.post(REAL[button][RELEASE], button)
         time.sleep(.03)  # the release has to arrive where the drag ended
         Quartz.CGWarpMouseCursorPosition(place)
         if before:
-            self.cua.cua_front(*before)
+            self.bring(before)
+        self.borrowed = None  # not before, or `keep` would put the browser on top again
 
     async def hold(self):
+        soon = self.soon
         await asyncio.sleep(CLICK_S)
         async with self.turn:
-            if soon := self.soon:
+            if soon and self.soon is soon:  # and not the next click already, which has a timer of its own
                 try:
                     await asyncio.to_thread(self.borrow)
                 except Error:

@@ -1,6 +1,7 @@
 import asyncio
 import itertools
 import sys
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -175,11 +176,12 @@ class Clicks(unittest.TestCase):
             under, sent, posted, fronts = [own], [], [], []
             mac = SimpleNamespace(at=(50, 50), borrowed=None, soon=None, typing=None, target=lambda: under[0], unnoticed=lambda window: None,
                                   count=lambda button: None, post=lambda kind, button: posted.append(kind), turn=asyncio.Lock(),
-                                  point=lambda *args: sent.append(args), cua=SimpleNamespace(cua_front=lambda *window: fronts.append(window)))
-            mac.borrow = lambda: desktop.Desktop.borrow(mac)
+                                  point=lambda *args: sent.append(args), lifting=False, cua=SimpleNamespace(
+                                      cua_front=lambda *window: fronts.append(window), cua_front_app=lambda: (fronts or [user])[-1][0]))
+            mac.borrow, mac.bring = lambda: desktop.Desktop.borrow(mac), lambda window: desktop.Desktop.bring(mac, window)
             with (patch.object(desktop, 'is_system', return_value=False), patch.object(desktop, 'covered', return_value=False),
                   patch.object(desktop, 'is_browser', return_value=True),
-                  patch.object(desktop, 'front_window', side_effect=lambda: fronts[-1] if fronts else user)):
+                  patch.object(desktop, 'window_of', side_effect=lambda process: (fronts or [user])[-1])):
                 desktop.Desktop.press_button(mac, 0)
                 under[0] = there
                 desktop.Desktop.lift_button(mac, 0)  # a click
@@ -197,6 +199,52 @@ class Clicks(unittest.TestCase):
                     desktop.Desktop.go(mac, (60, 50))  # the model hears of it with its next command
                 desktop.Desktop.lift_button(mac, 0)
                 self.assertEqual((posted, sent), ([], [(desktop.RELEASE, 0)]))
+
+    def test_the_browser_is_not_taken_for_the_user_s_app_while_a_line_is_drawn_in_it(self):
+        from engine import desktop
+        own, user = (1, 2), (8, 9)
+        front, asked = [user], []
+
+        def bring(*window):
+            front.append(front[-1])  # macOS takes a moment
+            front.append(window)
+        mac = SimpleNamespace(at=(50, 50), borrowed=None, lifting=False, soon=(0, (own, .5, .5)), typing=None, target=lambda: (own, .5, .5),
+                              count=lambda button: None, post=lambda kind, button: None)
+
+        def front_app():
+            asked.append(bool(mac.borrowed or mac.lifting or mac.soon))  # whether `keep` stands still
+            return (front.pop(0) if len(front) > 1 else front[0])[0]
+        mac.cua = SimpleNamespace(cua_front=bring, cua_front_app=front_app)
+        mac.bring = lambda window: desktop.Desktop.bring(mac, window)
+        with (patch.object(desktop, 'is_system', return_value=False), patch.object(desktop.Quartz, 'CGWarpMouseCursorPosition'),
+              patch.object(desktop, 'front_window', return_value=own),  # it lies on top, and the user still works in the other
+              patch.object(desktop, 'window_of', side_effect=lambda process: {1: own, 8: user}[process])):
+            desktop.Desktop.borrow(mac)
+            self.assertEqual((front, mac.borrowed[2], mac.lifting), ([own], user, False))
+            desktop.Desktop.give_back(mac)
+            self.assertEqual((front, mac.borrowed), ([user], None))
+            mac.soon, mac.target = (0, (own, .5, .5)), lambda: ((3, 4), .5, .5)
+            with self.assertRaises(desktop.Error):
+                desktop.Desktop.borrow(mac)
+            self.assertEqual((front, mac.borrowed, mac.lifting), ([user], None, False))
+        self.assertTrue(len(asked) > 7 and all(asked), asked)
+
+    def test_a_second_click_is_not_taken_for_a_drag_by_the_timer_of_the_first(self):
+        from engine import desktop
+        at = []
+
+        async def clicks():
+            mac = SimpleNamespace(soon=(0, object()), turn=asyncio.Lock())
+            mac.borrow = lambda: at.append(time.monotonic()-pressed) or setattr(mac, 'soon', None)
+            first = asyncio.create_task(desktop.Desktop.hold(mac))
+            await asyncio.sleep(desktop.CLICK_S/3)
+            mac.soon = None  # released
+            await asyncio.sleep(desktop.CLICK_S/3)
+            mac.soon, pressed = (0, object()), time.monotonic()
+            await asyncio.gather(first, desktop.Desktop.hold(mac))
+        asyncio.run(clicks())
+        self.assertEqual(len(at), 1)
+        self.assertGreaterEqual(at[0], desktop.CLICK_S*.95)  # only once the second one is held that long itself
 
     def test_keys_stop_when_the_user_chose_another_window_of_the_same_app(self):
         from engine import desktop
