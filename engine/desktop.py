@@ -611,20 +611,24 @@ class Desktop:
 
     def press_button(self, button):
         self.begun = True
-        window = self.target()[0]
+        target = self.target()
+        window = target[0]
         clear = self.unnoticed(window)
         if clear and self.borrow_over(clear, button):
             return
         if not is_system(window) and covered(window):
             self.lift(window)  # as a person's press does, or the rest of it could not be reached
             self.switched = True
+            target = self.target()
+            if target[0] != window:
+                raise Error('another window came to this place, so it was not pressed')
         if is_system(window):
             self.soon = button
             self.borrow()
         elif is_browser(window[0]):
             self.soon = button
         else:
-            self.point(PRESS, button)
+            self.point(PRESS, button, target)  # the one that was looked at, not what is there by now
 
     def lift_button(self, button):
         if self.borrowed:

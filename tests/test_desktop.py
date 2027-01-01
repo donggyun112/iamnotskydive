@@ -151,6 +151,22 @@ class Clicks(unittest.TestCase):
                         asyncio.run(desktop.Desktop.keys(mac))
             self.assertTrue(mac.begun)
 
+    def test_a_press_does_not_reach_another_window_that_came_there_while_its_own_was_put_on_top(self):
+        from engine import desktop
+        for after, pressed in (((1, 2), True), ((3, 4), False)):
+            calls, found = [], iter((((1, 2), .5, .5), (after, .5, .5)))
+            mac = SimpleNamespace(target=lambda: next(found), unnoticed=lambda window: None, lift=lambda window: calls.append('lift'),
+                                  point=lambda *args: calls.append(args), soon=None)
+            with (patch.object(desktop, 'is_system', return_value=False), patch.object(desktop, 'covered', return_value=True),
+                  patch.object(desktop, 'is_browser', return_value=False)):
+                if pressed:
+                    desktop.Desktop.press_button(mac, 0)
+                    self.assertEqual(calls, ['lift', (desktop.PRESS, 0, ((1, 2), .5, .5))])
+                else:
+                    with self.assertRaises(desktop.Error):
+                        desktop.Desktop.press_button(mac, 0)
+                    self.assertEqual(calls, ['lift'])
+
     def test_a_scroll_tells_the_window_first_where_the_pointer_is(self):
         from engine import desktop
         sent, under = [], iter((((1, 2), .5, .4), ((3, 4), .1, .1)))  # another window comes under the pointer meanwhile
