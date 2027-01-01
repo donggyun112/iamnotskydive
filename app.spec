@@ -4,7 +4,9 @@
 # app, and its permissions must be given again.
 import ctypes
 import subprocess
+import sys
 import tomllib
+from importlib import metadata
 from pathlib import Path
 
 import Quartz
@@ -60,10 +62,24 @@ def icon():
     return str(folder.with_suffix('.icns'))
 
 
+def licenses():
+    """Of everything in the app: Python and its packages, Cua, and the crates it is built with."""
+    crates = tomllib.loads((ROOT/'native/Cargo.lock').read_text())['package']
+    folders = {f'{c["name"]}-{c["version"]}': Path.home()/'.cargo/registry/src' for c in crates}
+    found = [(str(ROOT/'native/cua/LICENSE.md'), 'licenses/cua')]
+    found += [(str(f), f'licenses/{name}') for name, folder in folders.items() for f in folder.glob(f'*/{name}/*')
+              if f.is_file() and f.name.upper().startswith(('LICEN', 'COPYING', 'NOTICE'))]
+    for package in metadata.distributions():
+        found += [(str(package.locate_file(f)), f'licenses/{package.name}') for f in package.files or ()
+                  if '.dist-info' in str(f) and f.name.upper().startswith(('LICEN', 'COPYING', 'NOTICE', 'AUTHORS'))]
+    python = Path(sys.base_prefix)/f'lib/python{sys.version_info.major}.{sys.version_info.minor}/LICENSE.txt'
+    return found+[(str(python), 'licenses/python')]*python.is_file()
+
+
 found = Analysis(
     ['launch_mac.py'], pathex=[str(ROOT)],
     binaries=[(f'{NATIVE}/libcuabridge.dylib', NATIVE)]+[(f'{NATIVE}/listen', NATIVE)]*(ROOT/NATIVE/'listen').is_file(),
-    datas=[(f'engine/*.{kind}', 'engine') for kind in ('txt', 'html')])
+    datas=[(f'engine/*.{kind}', 'engine') for kind in ('txt', 'html')]+licenses())
 for kind in ('binaries', 'datas'):  # the browser driver of Playwright is large and only its errors are used here
     setattr(found, kind, [x for x in getattr(found, kind) if 'playwright/driver' not in x[0]])
 program = EXE(PYZ(found.pure), found.scripts, exclude_binaries=True, name=NAME, console=False)
@@ -72,13 +88,15 @@ BUNDLE(
     bundle_identifier='io.github.iamnotskydive', version=tomllib.loads((ROOT/'pyproject.toml').read_text())['project']['version'],
     info_plist=dict(
         LSUIElement=True,  # the field asks for a Dock icon (engine/bar.py), the work it starts must not have a second one
-        LSMinimumSystemVersion='14.0',
+        LSMinimumSystemVersion='15.0',  # OpenCV needs it. Homebrew's Python runs only on the macOS it was made for
         NSMicrophoneUsageDescription='It writes down what you say after you press the microphone.',
         NSSpeechRecognitionUsageDescription='It writes down what you say after you press the microphone.'))
 
-# PyInstaller takes away where the bridge finds the Swift of macOS. A change ends the signature, so sign again.
+# PyInstaller takes away where the bridge finds the Swift of macOS. Its debug symbols name the home folder. A change ends the
+# signature, so sign again.
 app = Path(DISTPATH)/f'{NAME}.app'
 bridge = app/'Contents/Frameworks'/NATIVE/'libcuabridge.dylib'
+subprocess.run(['strip', '-S', '-x', bridge], check=True)
 subprocess.run(['install_name_tool', '-add_rpath', '/usr/lib/swift', bridge], check=True)
 known = subprocess.run(['security', 'find-identity', '-p', 'codesigning'], check=True, capture_output=True, text=True).stdout
 for part, by in ((bridge, '-'), (app, CERTIFICATE if f'"{CERTIFICATE}"' in known else '-')):

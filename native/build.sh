@@ -14,6 +14,6 @@ if [ "$(git -C cua log -1 --format=%H 2>/dev/null)" != "$commit" ] || ! git -C c
     git -C cua checkout -q FETCH_HEAD
     git -C cua apply ../cua.patch
 fi
-cargo build --release --locked
+cargo build --release --locked --config "build.rustflags=['--remap-path-prefix=$HOME=~']"  # nobody's home folder in it
 # Writes down speech for the microphone button. Older versions of macOS cannot, and the button then starts their dictation.
-swiftc -O -swift-version 5 listen.swift -o target/release/listen || echo 'Without voice: this needs macOS 26 and its command line tools.'
+swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos26.0" listen.swift -o target/release/listen || echo 'Without voice: this needs macOS 26 and its command line tools.'

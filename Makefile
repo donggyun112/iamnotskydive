@@ -4,7 +4,7 @@ NAME := I Am Not Skydive
 BRIDGE := native/target/release/libcuabridge.dylib
 TESTS := $(patsubst tests/%.py,%,$(wildcard tests/test_*.py))
 
-.PHONY: help setup mac native app certificate test $(TESTS)
+.PHONY: help setup mac native app release certificate test $(TESTS)
 
 help:
 	@awk -F ':.*## ' '/^[a-z]+:.*## / {printf "make %-12s %s\n", $$1, $$2}' Makefile
@@ -19,6 +19,15 @@ native: $(BRIDGE)
 app: .venv/bin/pyinstaller $(BRIDGE)  ## build/I Am Not Skydive.app
 	@if pgrep -qf '$(CURDIR)/build/$(NAME).app/'; then echo 'Quit $(NAME) first, it runs from build/.'; exit 1; fi
 	.venv/bin/pyinstaller --noconfirm --distpath build app.spec
+
+# A Python and packages that run on macOS 15, which Homebrew's do not. The Python is fetched anew: one that is already here can
+# be old, and it names the home folder it is in. install.sh has to name the sum.
+release: $(BRIDGE)  ## build/release/I-Am-Not-Skydive.zip for other Macs, needs uv
+	UV_PYTHON_INSTALL_DIR="$$(mktemp -d)" uv venv -q --clear --managed-python --python 3.12 build/release/venv
+	MACOSX_DEPLOYMENT_TARGET=15.0 VIRTUAL_ENV=build/release/venv uv pip install -q --only-binary :all: --python-platform aarch64-apple-darwin --requirements requirements.txt pyinstaller
+	build/release/venv/bin/pyinstaller --noconfirm --log-level ERROR --distpath build/release --workpath build/release/work app.spec
+	ditto -c -k --keepParent 'build/release/$(NAME).app' build/release/I-Am-Not-Skydive.zip
+	shasum -a 256 build/release/I-Am-Not-Skydive.zip
 
 certificate:  ## once, so that macOS keeps the app's permissions after a new build
 	native/certificate.sh

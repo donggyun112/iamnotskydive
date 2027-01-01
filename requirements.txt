@@ -5,6 +5,7 @@ Pillow
 websockets>=13,<17
 anthropic>=1,<2
 PyJWT[crypto]>=2.10,<3
+certifi
 pyobjc-framework-Security; sys_platform == 'darwin'
 pyobjc-framework-Quartz; sys_platform == 'darwin'
 pyobjc-framework-ScreenCaptureKit; sys_platform == 'darwin'

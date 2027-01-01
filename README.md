@@ -53,6 +53,16 @@ In Sudoku, the board stays still between moves, so the engine normally sends one
 
 The engine keeps the last 30 seconds of [screen history](engine/conversation.py) in context when the token budget allows. The model can retrieve earlier screenshots on demand.
 
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/donggyun112/iamnotskydive/main/install.sh | sh
+```
+
+This puts the app into Applications and opens it. You’ll need a Mac with Apple silicon and macOS 15 or later. So far it has only been tried on macOS 27. Choose in the settings what does the work, and allow Screen Recording and Accessibility when macOS asks. [How to use it](#work-on-the-mac-itself) is below.
+
+Apple hasn’t checked this app, and macOS won’t warn you about that when you install it this way. The app sees your whole screen, sends it to the model you choose, and uses your mouse and keyboard. [install.sh](install.sh) and the source are here to read first.
+
 ## Run locally
 
 You’ll need macOS, Python 3.12, Google Chrome, and Xcode’s command line tools. The default model is `gpt-6.1-terra`. OpenAI API charges apply.
