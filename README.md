@@ -10,6 +10,12 @@ The agent keeps watching the screen as it acts. It can see a line take shape whi
 
 One request on a Mac, done in 37 seconds. The clip runs in real time and is put together from the screens the model received, with the agent’s pointer in pink.
 
+> “Open the English Wikipedia article ‘Water cycle’ in Chrome and find the diagram. Explain it to me on the screen: circle three steps and write a short note next to each.”
+
+<img src="docs/water.webp" alt="A request is typed into the field at the top of a Mac’s screen. The agent opens the article, enlarges its diagram, circles precipitation, evaporation and streamflow, and writes a note beside the diagram for each">
+
+The agent can also write and draw over whatever is on your screen. This one took 17 seconds and is a screen recording in real time. You type into the small field at the top, and its color and the pointer’s are up to you.
+
 <img src="docs/drawing.webp" alt="The agent draws Homer Simpson on the left canvas using the portrait on the right as a reference">
 
 <table>
